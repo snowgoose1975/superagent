@@ -6,8 +6,12 @@ import os
 import pytest
 
 import main
+from agent_a.upstream.llm_planner import _system_message
+from agent_a.upstream.planner import Planner
 from evaluation_d.school_gateway import SchoolGateway
-from executor_c.model_registry import EDIT_LEXICAL, LEAF_MODEL_ID
+from executor_c.model_registry import (
+    EDIT_LEXICAL, LEAF_MODEL_ID, PAIRWISE_MODEL_ID, TEXT_ENCODER_ID, runtime_capabilities,
+)
 
 
 def _task(tmp_path, *, text):
@@ -125,3 +129,35 @@ def test_auto_offers_leaf_without_forcing_first_trial_or_capping(tmp_path):
     ))
     assert summary["stop_reason"] == "test search finished"
     assert summary["test_evaluation"]["status"] == "success"
+
+
+@pytest.mark.parametrize("experimental_c, expect_edits", [("auto", True), (None, False)])
+def test_paired_edit_coverage_in_school_prompt_and_local_fallback(experimental_c, expect_edits):
+    catalogue = runtime_capabilities(
+        "raw_text", min_class_count=12, native_table=False, performance=True,
+        pairwise_text=True, n_train=40, n_features=2, n_classes=2, experimental_c=experimental_c,
+    )
+    context = {
+        "task_id": "synthetic", "data_version": "version", "history": [],
+        "search_profile": "expanded", "capabilities": catalogue, "search": {"performance": True},
+        "data_overview": {"n_features": 2, "representations": ["raw_text"]},
+    }
+    guidance = f"lexical={EDIT_LEXICAL} adds signed token changes"
+    assert guidance not in _system_message(context)
+    catalogue["pipeline_components"]["text_encoder"][TEXT_ENCODER_ID]["availability"] = "cached"
+    assert (guidance in _system_message(context)) == expect_edits
+
+    fallback = Planner()
+    edit_proposals = []
+    for index in range(8):
+        plan = fallback.next_plan(context)["plan"]
+        pipeline = plan["pipeline"]
+        if index == 0:
+            assert "text_vectorizer" in pipeline
+        if pipeline.get("text_encoder", {}).get("params", {}).get("lexical") == EDIT_LEXICAL:
+            assert plan["model"] == PAIRWISE_MODEL_ID
+            edit_proposals.append(index)
+            # A different setting can already have been attempted by the school planner.
+            plan["params"]["C"] = 1.2
+        context["history"].append({**plan, "status": "error"})
+    assert len(edit_proposals) == int(expect_edits)

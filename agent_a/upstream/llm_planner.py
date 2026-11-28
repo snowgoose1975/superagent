@@ -27,9 +27,11 @@ from executor_c.model_registry import (
     CNN_MODEL_ID,
     EDIT_LEXICAL,
     PAIRWISE_MODEL_ID,
+    TEXT_ENCODER_ID,
     available_text_encoders,
     cnn_pixels_pipeline,
     default_pipeline,
+    encoder_offers_edits,
     normalize_params,
     normalize_pipeline,
     paired_text_pipeline,
@@ -52,7 +54,7 @@ _BASE_SYSTEM_PROMPT = (
     "feedback; the test set must never influence a decision. For raw_text, "
     "the pipeline may choose shared versus separate field vocabularies and "
     "word, character, or word_char (both) TF-IDF, hashing if listed, or a registered text_encoder with "
-    "optional lexical=char_tfidf to combine learned vectors with per-field TF-IDF. Use the "
+    "a listed optional lexical mode to combine learned vectors with lexical features. Use the "
     "available encoder as a download-on-selection option with its listed supported_models. Try it early "
     "after a classical baseline when available. Prefer pending_text_recipes during "
     "coverage before tuning parameters, then compare diverse models and "
@@ -326,6 +328,12 @@ def _system_message(context: dict[str, Any]) -> str:
             "with the same vocabulary. Its default is separate word_char TF-IDF. An encoder "
             "pipeline for this model must use separate fields and a listed lexical hybrid mode."
         )
+        if encoder_offers_edits(offered_encoders.get(TEXT_ENCODER_ID, {})):
+            guidance.append(
+                f"Here lexical={EDIT_LEXICAL} adds signed token changes to the semantic and lexical "
+                "comparison. If untried after a baseline, consider this distinct representation "
+                "before tuning older hybrids or repeating a similar TF-IDF recipe."
+            )
     if "rbf_svc" in safe_models and representations == {"image_tensor"}:
         guidance.append("For image rbf_svc, use a registered non-flattening image transform.")
     if CNN_MODEL_ID in safe_models:
@@ -717,10 +725,10 @@ class LLMPlanner:
             encoder = pipeline["text_encoder"]
             if encoder["name"] not in offered:
                 return self._fallback_plan(context, "Local text encoder is not available")
-            if encoder["params"].get("lexical") == EDIT_LEXICAL:
-                choices = offered[encoder["name"]].get("parameters", {}).get("lexical", {}).get("choices", [])
-                if EDIT_LEXICAL not in choices:
-                    return self._fallback_plan(context, "Paired edit features are not available")
+            if encoder["params"].get("lexical") == EDIT_LEXICAL and not encoder_offers_edits(
+                offered[encoder["name"]],
+            ):
+                return self._fallback_plan(context, "Paired edit features are not available")
         if (
             representation != "raw_text"
             and search.get("phase") == "coverage"

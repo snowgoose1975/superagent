@@ -6,12 +6,15 @@ from typing import Any
 
 from executor_c.model_registry import (
     CNN_MODEL_ID,
+    EDIT_LEXICAL,
     MODELS,
     PAIRWISE_MODEL_ID,
-    candidates_for_profile,
+    TEXT_ENCODER_ID,
     available_text_encoders,
+    candidates_for_profile,
     cnn_pixels_pipeline,
     default_pipeline,
+    encoder_offers_edits,
     encoder_pipeline,
     models_for_profile,
     normalize_params,
@@ -169,17 +172,17 @@ class Planner:
             ordered.remove("logistic_regression")
             ordered.insert(0, "logistic_regression")
 
-        encoder_allowed = (
-            representation == "raw_text"
-            and bool(available_text_encoders(capabilities))
-            and "logistic_regression" in spaces
-        )
         if PAIRWISE_MODEL_ID in spaces and history:
             paired = paired_text_pipeline()
             params = spaces[PAIRWISE_MODEL_ID][0]
             if recipe_key(PAIRWISE_MODEL_ID, params, paired, representation) not in tried:
                 return build(PAIRWISE_MODEL_ID, params, paired, "compare signed pairwise lexical features")
 
+        encoder = available_text_encoders(capabilities).get(TEXT_ENCODER_ID)
+        encoder_allowed = (
+            representation == "raw_text" and encoder is not None
+            and "logistic_regression" in spaces
+        )
         if encoder_allowed and history:
             model_id = "logistic_regression"
             params = spaces[model_id][0]
@@ -208,6 +211,16 @@ class Planner:
                     return build(
                         PAIRWISE_MODEL_ID, paired_params, hybrid,
                         "compare signed lexical and semantic differences in each pair",
+                    )
+                if encoder_offers_edits(encoder) and not any(
+                    (item.get("pipeline") or {}).get("text_encoder", {}).get("params", {}).get("lexical")
+                    == EDIT_LEXICAL
+                    for item in history
+                ):
+                    hybrid["text_encoder"]["params"]["lexical"] = EDIT_LEXICAL
+                    return build(
+                        PAIRWISE_MODEL_ID, paired_params, hybrid,
+                        "compare signed text edits with the paired lexical and semantic baseline",
                     )
 
         def compatible(model_id: str, pipeline: dict[str, Any] | None) -> bool:

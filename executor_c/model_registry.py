@@ -654,6 +654,10 @@ def available_text_encoders(catalogue: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def encoder_offers_edits(metadata: dict[str, Any]) -> bool:
+    return EDIT_LEXICAL in metadata.get("parameters", {}).get("lexical", {}).get("choices", ())
+
+
 def encoder_pipeline(n_features: int) -> dict[str, Any]:
     return normalize_pipeline("raw_text", {
         "text_encoder": {

@@ -1,9 +1,10 @@
 # Experimental Module C preview
 
 These candidates run through the normal task discovery, training, validation,
-bundle freeze, and final test pipeline. This preview makes the candidate the
-first trial and labels it `experimental_c`. Later trials use the ordinary school
-planner and fallback rules. Only validation scores decide the final bundle.
+bundle freeze, and final test pipeline. The explicit `leaf` and `edits` commands
+make the selected candidate the first trial and label it `experimental_c`.
+Later trials use the ordinary school planner and fallback rules. Validation
+scores decide the final bundle.
 
 From this checkout, with the sibling published project `../superagent-team-v2`:
 
@@ -32,12 +33,15 @@ must encode official test text afresh.
   signed edit block. Uses fit-only vocabularies with a no-intercept classifier.
 
 Actual C-worker validation reproduced 76.85% for leaf retrieval on Vehicle
-and 71.91% for paired edits on Headlines. These do not promise a higher test
-score. The preview's normal `run-task.sh` path still omits these candidates
-unless explicitly opted in.
+and 71.91% for paired edits on Headlines.
 
 For normal automatic candidate selection use `bash run-preview.sh <task-directory>`
 without a variant. The launcher offers the experimental candidates only when
 they match the input contract. No trial is forced and no fixed trial limit is
 applied unless `--max-trials` is supplied. Early stopping, resource guards,
 and school budget/call limits still apply.
+
+When the paired edit encoder mode is available, the school planner sees how it
+differs from the standard hybrid. If the local fallback reaches the paired
+hybrid comparison, it can propose one untried edit recipe before refining
+ordinary model settings.
