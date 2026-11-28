@@ -25,6 +25,12 @@ from executor_c.contracts import (
     write_json,
 )
 from executor_c.diagnostics import make_diagnostics, publish_final, read_worker_snapshot
+from executor_c.model_registry import (
+    CNN_IMAGE_TRANSFORM,
+    CNN_MODEL_ID,
+    cnn_manifest_supported,
+    cpu_torch_available,
+)
 
 WORKER_PATH = Path(__file__).resolve().with_name("train.py")
 _SCHEMA_VERSION = "1.0"
@@ -58,6 +64,31 @@ def _terminate(proc: subprocess.Popen[Any]) -> None:
             proc.wait(timeout=30)
         except (OSError, subprocess.TimeoutExpired):
             pass
+
+
+def _check_cnn_plan(plan: dict[str, Any], manifest: dict[str, Any]) -> None:
+    """Reject unavailable or oversized optional-CNN plans before any heavy work."""
+    if (
+        plan.get("schema_version") != "2.0"
+        or manifest.get("representation") != "image_tensor"
+    ):
+        raise ContractError(
+            "UNSUPPORTED_MODEL", "cpu_image_cnn requires a schema 2.0 image_tensor task",
+        )
+    transform = plan.get("pipeline", {}).get("image_transform", {}).get("name")
+    if transform != CNN_IMAGE_TRANSFORM:
+        raise ContractError(
+            "PLAN_INVALID", "cpu_image_cnn requires the cnn_pixels image transform",
+        )
+    if not cpu_torch_available():
+        raise ContractError(
+            "UNSUPPORTED_MODEL", "The optional CPU Torch runtime is not available",
+        )
+    if not cnn_manifest_supported(manifest):
+        raise ContractError(
+            "DATA_INVALID",
+            "The image task is outside the cpu_image_cnn shape, row, element, or class limits",
+        )
 
 
 def _base_result(task_id: str, data_version: str, experiment_id: str) -> dict[str, Any]:
@@ -162,6 +193,11 @@ def execute(
             source_paths["native_table.py"] = (
                 Path(__file__).with_name("native_table.py"), "native_table.snapshot.py",
             )
+        if plan.get("model") == CNN_MODEL_ID:
+            source_paths["cnn_classifier.py"] = (
+                Path(__file__).with_name("cnn_classifier.py"),
+                "cnn_classifier.snapshot.py",
+            )
         pipeline = plan.get("pipeline")
         if isinstance(pipeline, dict) and "text_encoder" in pipeline:
             source_paths["text_encoder.py"] = (
@@ -184,6 +220,8 @@ def execute(
         try:
             normalized_plan = validate_plan(plan)
             manifest = validate_manifest(manifest_path, normalized_plan)
+            if normalized_plan["model"] == CNN_MODEL_ID:
+                _check_cnn_plan(normalized_plan, manifest)
         except (ContractError, InvocationError, OSError, ValueError) as exc:
             code, message = _error_parts(exc, "DATA_INVALID")
             # Record only validated identifiers and the error for a rejected request.

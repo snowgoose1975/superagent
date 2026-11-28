@@ -1,0 +1,7 @@
+# Optional CPU-only image CNN. Same pinned wheel as requirements-encoder.txt.
+# Install only when you want the performance-mode cpu_image_cnn candidate; the
+# base requirements remain sufficient for every other classifier. Do not install
+# this file as part of the default launcher.
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.11.0+cpu ; sys_platform == "linux" or sys_platform == "win32"
+torch==2.11.0 ; sys_platform == "darwin"

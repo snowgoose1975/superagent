@@ -851,6 +851,8 @@ def run_project(
             representation,
             pairwise_text=pairwise_text,
             n_train=training_profile["n_train"],
+            n_validation=manifest["validation"]["n_samples"],
+            n_classes=len(manifest["classes"]),
             n_features=manifest["n_features"],
             image_shape=manifest.get("modality", {}).get("image_shape"),
             min_class_count=min(class_counts, default=0),

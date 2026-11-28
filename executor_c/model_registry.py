@@ -11,12 +11,23 @@ from dataclasses import dataclass
 from typing import Any
 
 CAPABILITY_SCHEMA_VERSION = "2.0"
-REGISTRY_VERSION = "1.4"
+REGISTRY_VERSION = "1.5"
 TEXT_ENCODER_ID = "qwen3_embedding_0_6b"
 PAIRWISE_MODEL_ID = "paired_logistic_regression"
+CNN_MODEL_ID = "cpu_image_cnn"
+CNN_IMAGE_TRANSFORM = "cnn_pixels"
 MAX_RBF_TRAIN_ROWS = 12_000
 MAX_RBF_TRAIN_ELEMENTS = 2_000_000
 MAX_TIMEOUT_SECONDS = 600
+# The optional CPU image CNN is deliberately bounded: the optional Torch
+# dependency is discovered, never imported, by the planner-facing registry.
+CNN_MIN_IMAGE_DIMENSION = 8
+CNN_MAX_IMAGE_DIMENSION = 64
+CNN_MAX_TRAIN_ROWS = 60_000
+CNN_MAX_TRAIN_ELEMENTS = 150_000_000
+CNN_MAX_CLASSES = 256
+CNN_MAX_INFERENCE_ROWS = 100_000
+CNN_MAX_PROBABILITY_ELEMENTS = 16_000_000
 
 
 @dataclass(frozen=True)
@@ -237,7 +248,75 @@ MODELS: dict[str, Model] = {
             {"learning_rate": 0.2, "max_iter": 400, "max_leaf_nodes": 31},
         ),
     ),
+    CNN_MODEL_ID: Model(
+        CNN_MODEL_ID, CNN_MODEL_ID,
+        {
+            "epochs": Parameter("integer", 12, 3, 16),
+            "learning_rate": Parameter("number", 0.0025, 0.0001, 0.02),
+            "shift_pixels": Parameter("integer", 0, 0, 2, choices=(0, 2)),
+        },
+        {"batch_size": 64, "threads": 2, "state_version": "1.0"},
+        representations=("image_tensor",),
+        profiles=("expanded",),
+        candidates=({}, {"epochs": 8}),
+    ),
 }
+
+
+def cpu_torch_available() -> bool:
+    """Discover the optional CPU Torch runtime without importing it."""
+    return find_spec("torch") is not None
+
+
+def cnn_image_shape_supported(image_shape: Any) -> bool:
+    """Accept only small HW/HWC images with one or three channels."""
+    if not isinstance(image_shape, (list, tuple)) or len(image_shape) not in (2, 3):
+        return False
+    if any(type(size) is not int for size in image_shape):
+        return False
+    height, width = image_shape[0], image_shape[1]
+    channels = 1 if len(image_shape) == 2 else image_shape[2]
+    return (
+        CNN_MIN_IMAGE_DIMENSION <= height <= CNN_MAX_IMAGE_DIMENSION
+        and CNN_MIN_IMAGE_DIMENSION <= width <= CNN_MAX_IMAGE_DIMENSION
+        and channels in (1, 3)
+    )
+
+
+def cnn_training_supported(n_train: Any, image_shape: Any) -> bool:
+    """Bound the optional CNN by training rows and raw pixel elements."""
+    if not cnn_image_shape_supported(image_shape):
+        return False
+    if type(n_train) is not int or not 1 <= n_train <= CNN_MAX_TRAIN_ROWS:
+        return False
+    return n_train * math.prod(image_shape) <= CNN_MAX_TRAIN_ELEMENTS
+
+
+def cnn_class_count_supported(n_classes: Any) -> bool:
+    return type(n_classes) is int and 2 <= n_classes <= CNN_MAX_CLASSES
+
+
+def cnn_inference_supported(n_rows: Any, image_shape: Any, n_classes: Any) -> bool:
+    return (
+        cnn_image_shape_supported(image_shape)
+        and cnn_class_count_supported(n_classes)
+        and type(n_rows) is int
+        and 1 <= n_rows <= CNN_MAX_INFERENCE_ROWS
+        and n_rows * math.prod(image_shape) <= CNN_MAX_TRAIN_ELEMENTS
+        and n_rows * n_classes <= CNN_MAX_PROBABILITY_ELEMENTS
+    )
+
+
+def cnn_manifest_supported(manifest: dict[str, Any]) -> bool:
+    """Check both prepared partitions before the worker loads their pixels."""
+    shape = manifest.get("modality", {}).get("image_shape")
+    return (
+        manifest.get("representation") == "image_tensor"
+        and cnn_training_supported(manifest["train"]["n_samples"], shape)
+        and cnn_inference_supported(
+            manifest["validation"]["n_samples"], shape, len(manifest["classes"]),
+        )
+    )
 
 
 def normalize_params(model_id: str, params: Any) -> dict[str, Any]:
@@ -362,7 +441,10 @@ def capabilities() -> dict[str, Any]:
                     "device": "cpu or cuda",
                 }
             },
-            "image_transform": {"flatten_scale": {}, "gradient_cells": {}, "spatial_pyramid": {}},
+            "image_transform": {
+                "flatten_scale": {}, "gradient_cells": {}, "spatial_pyramid": {},
+                CNN_IMAGE_TRANSFORM: {},
+            },
         },
         "max_timeout_seconds": MAX_TIMEOUT_SECONDS,
         "representations": ["dense_numeric", "raw_text", "image_tensor"],
@@ -392,6 +474,14 @@ def default_pipeline(representation: str) -> dict[str, Any]:
     elif representation != "dense_numeric":
         raise ValueError("representation is not supported by the pipeline registry")
     return pipeline
+
+
+def cnn_pixels_pipeline() -> dict[str, Any]:
+    """The only registered pipeline for the optional raw-pixel image CNN."""
+    return normalize_pipeline("image_tensor", {
+        "feature_selector": {"name": "none", "params": {}},
+        "image_transform": {"name": CNN_IMAGE_TRANSFORM, "params": {}},
+    })
 
 
 def text_pipeline_candidates(n_features: int) -> list[dict[str, Any]]:
@@ -528,10 +618,17 @@ def normalize_pipeline(representation: str, pipeline: Any) -> dict[str, Any]:
         if (
             not isinstance(image, dict)
             or set(image) != {"name", "params"}
-            or image["name"] not in ("flatten_scale", "gradient_cells", "spatial_pyramid")
+            or image["name"] not in (
+                "flatten_scale", "gradient_cells", "spatial_pyramid", CNN_IMAGE_TRANSFORM,
+            )
             or image["params"] != {}
         ):
             raise ValueError("unsupported image transform")
+        if (
+            image["name"] == CNN_IMAGE_TRANSFORM
+            and normalized["feature_selector"]["name"] != "none"
+        ):
+            raise ValueError("cnn_pixels accepts the raw tensor and no feature selector")
         normalized["image_transform"] = copy.deepcopy(image)
     return normalized
 
@@ -563,6 +660,15 @@ def paired_text_pipeline() -> dict[str, Any]:
 
 
 def validate_model_pipeline(model_id: str, pipeline: dict[str, Any]) -> None:
+    image_transform = pipeline.get("image_transform", {})
+    if model_id == CNN_MODEL_ID:
+        if image_transform.get("name") != CNN_IMAGE_TRANSFORM:
+            raise ValueError("cpu_image_cnn requires the dedicated cnn_pixels image transform")
+        if pipeline.get("feature_selector", {}).get("name") != "none":
+            raise ValueError("cpu_image_cnn does not support a feature selector")
+        return
+    if image_transform.get("name") == CNN_IMAGE_TRANSFORM:
+        raise ValueError("cnn_pixels is reserved for cpu_image_cnn")
     encoder = pipeline.get("text_encoder")
     if model_id == PAIRWISE_MODEL_ID:
         if encoder is not None:
@@ -587,10 +693,22 @@ def runtime_capabilities(
     n_train: int | None = None,
     n_features: int | None = None,
     image_shape: list[int] | None = None,
+    n_validation: int | None = None,
+    n_classes: int | None = None,
 ) -> dict[str, Any]:
     result = capabilities()
     optional_modules = {"catboost": "catboost", "xgboost": "xgboost"}
     rbf_width = n_features
+    cnn_supported = (
+        performance
+        and representation == "image_tensor"
+        and cnn_training_supported(n_train, image_shape)
+        and (n_classes is None or cnn_class_count_supported(n_classes))
+        and (n_validation is None or cnn_inference_supported(
+            n_validation, image_shape, n_classes,
+        ))
+        and cpu_torch_available()
+    )
     if representation == "image_tensor" and image_shape:
         height, width = image_shape[:2]
         channels = image_shape[2] if len(image_shape) == 3 else 1
@@ -616,7 +734,10 @@ def runtime_capabilities(
         and (model_id not in {"linear_svc", "rbf_svc"} or min_class_count >= 3)
         and (model_id != "rbf_svc" or rbf_size_supported)
         and (model_id != PAIRWISE_MODEL_ID or pairwise_text)
+        and (model_id != CNN_MODEL_ID or cnn_supported)
     }
+    if CNN_MODEL_ID not in result["models"]:
+        result["pipeline_components"]["image_transform"].pop(CNN_IMAGE_TRANSFORM, None)
     if PAIRWISE_MODEL_ID not in result["models"]:
         result["pipeline_components"]["text_encoder"][TEXT_ENCODER_ID]["supported_models"].remove(
             PAIRWISE_MODEL_ID,
@@ -633,7 +754,10 @@ def models_for_profile(profile: str, representations: list[str] | None = None) -
     return [
         model_id for model_id, model in MODELS.items()
         if profile in model.profiles and allowed.intersection(model.representations)
-        and model_id not in {"catboost", "xgboost", "linear_svc", "rbf_svc", "sgd_logistic", PAIRWISE_MODEL_ID}
+        and model_id not in {
+            "catboost", "xgboost", "linear_svc", "rbf_svc", "sgd_logistic",
+            PAIRWISE_MODEL_ID, CNN_MODEL_ID,
+        }
     ]
 
 

@@ -24,13 +24,54 @@ from executor_c.contracts import (
     ContractError,
     load_prepared_data,
     read_json,
+    validate_manifest,
     validate_plan,
     validate_prediction_file,
     write_json,
 )
 from executor_c.model_factory import build_estimator, pack_encoder_features
 from executor_c.diagnostics import experiment_signature, make_diagnostics, write_worker_snapshot
+from executor_c.model_registry import (
+    CNN_MODEL_ID,
+    cnn_manifest_supported,
+    cpu_torch_available,
+)
 from data_b.modality_readers import combine_text_columns
+
+CNN_WORKER_ADDRESS_SPACE_BYTES = 3 * 1024**3
+
+
+def _limit_cnn_worker_memory() -> None:
+    """Cap this worker's address space on Linux without importing Torch first.
+
+    The cap only ever lowers the effective soft limit, so a lower existing
+    container limit is respected. Windows makes no hard OOM-isolation claim.
+    """
+    if not sys.platform.startswith("linux"):
+        return
+    try:
+        import resource
+    except ImportError:
+        return
+    cap = CNN_WORKER_ADDRESS_SPACE_BYTES
+    try:
+        soft, hard = resource.getrlimit(resource.RLIMIT_AS)
+    except (OSError, ValueError):
+        return
+    if soft != resource.RLIM_INFINITY:
+        cap = min(cap, soft)
+    if hard != resource.RLIM_INFINITY:
+        cap = min(cap, hard)
+    if cap <= 0:
+        return
+    try:
+        resource.setrlimit(resource.RLIMIT_AS, (cap, hard))
+    except (OSError, ValueError):
+        return
+    print(
+        f"[C] cpu_image_cnn worker address-space limit: {cap / (1024 ** 3):.2f} GiB",
+        flush=True,
+    )
 
 
 def _construct_model(plan: dict[str, Any], manifest: dict[str, Any]) -> Any:
@@ -160,6 +201,21 @@ def run(plan_path: Path, manifest_path: Path, run_dir: Path) -> None:
         plan = validate_plan(raw_plan)
         experiment_id = plan["experiment_id"]
         random_seed = plan["random_seed"]
+        if plan["model"] == CNN_MODEL_ID:
+            # Defense in depth for direct worker invocation: the optional
+            # runtime and task bounds are checked before prepared data is read.
+            if not cpu_torch_available():
+                raise ContractError(
+                    "UNSUPPORTED_MODEL", "The optional CPU Torch runtime is not available",
+                )
+            early_manifest = validate_manifest(manifest_path, plan)
+            if not cnn_manifest_supported(early_manifest):
+                raise ContractError(
+                    "DATA_INVALID",
+                    "The image task is outside the cpu_image_cnn shape, row, element, or class limits",
+                )
+            # Apply the Linux address-space cap before prepared pixels are mapped.
+            _limit_cnn_worker_memory()
         data = load_prepared_data(manifest_path, plan)
         manifest = data.manifest
         signature = experiment_signature(plan, data.input_hashes)

@@ -13,7 +13,7 @@ The November 14 D archive proposed replacement score, evaluation, budget, and lo
 
 ## Model dependencies
 
-The performance portfolio uses the public classifier APIs of scikit-learn, CPU XGBoost, and CatBoost. Local image transforms use NumPy. The optional local encoder uses Apache-2.0 Qwen3-Embedding-0.6B weights. The adapter pins the release, verifies the files, pools the final active token, and reuses local embeddings for registered classifiers. The weights are fetched anonymously when needed. [Model card](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B) · [Pinned version](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B/tree/ec126d058217e4e4af3695967f270934586127ef)
+The performance portfolio uses the public classifier APIs of scikit-learn, CPU XGBoost, and CatBoost. Local image transforms use NumPy. An optional `cpu_image_cnn` candidate reuses the same pinned CPU Torch wheel as the local encoder; it is not required by the default install and publishes no external weights. [CPU image CNN](cpu-image-cnn.md) The optional local encoder uses Apache-2.0 Qwen3-Embedding-0.6B weights. The adapter pins the release, verifies the files, pools the final active token, and reuses local embeddings for registered classifiers. The weights are fetched anonymously when needed. [Model card](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B) · [Pinned version](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B/tree/ec126d058217e4e4af3695967f270934586127ef)
 
 ## Course data
 

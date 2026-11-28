@@ -1,6 +1,6 @@
 {
   "schema_version": "2.0",
-  "registry_version": "1.4",
+  "registry_version": "1.5",
   "problem_type": "classification",
   "models": {
     "random_forest": {
@@ -790,6 +790,54 @@
           "max_leaf_nodes": 31
         }
       ]
+    },
+    "cpu_image_cnn": {
+      "builder_id": "cpu_image_cnn",
+      "parameters": {
+        "epochs": {
+          "type": "integer",
+          "default": 12,
+          "minimum": 3,
+          "maximum": 16
+        },
+        "learning_rate": {
+          "type": "number",
+          "default": 0.0025,
+          "minimum": 0.0001,
+          "maximum": 0.02
+        },
+        "shift_pixels": {
+          "type": "integer",
+          "default": 0,
+          "minimum": 0,
+          "maximum": 2,
+          "choices": [
+            0,
+            2
+          ]
+        }
+      },
+      "representations": [
+        "image_tensor"
+      ],
+      "supports_binary": true,
+      "supports_multiclass": true,
+      "predict_proba": true,
+      "fixed_settings": {
+        "batch_size": 64,
+        "threads": 2,
+        "state_version": "1.0"
+      },
+      "profiles": [
+        "expanded"
+      ],
+      "legacy_candidates": [],
+      "candidates": [
+        {},
+        {
+          "epochs": 8
+        }
+      ]
     }
   },
   "pipeline_components": {
@@ -929,7 +977,8 @@
     "image_transform": {
       "flatten_scale": {},
       "gradient_cells": {},
-      "spatial_pyramid": {}
+      "spatial_pyramid": {},
+      "cnn_pixels": {}
     }
   },
   "max_timeout_seconds": 600,

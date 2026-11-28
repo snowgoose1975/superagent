@@ -24,6 +24,10 @@ export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMEXPR_NUM_TH
 export TOKENIZERS_PARALLELISM=false
 export SUPERAGENT_ENCODER_BATCH_SIZE="${SUPERAGENT_ENCODER_BATCH_SIZE:-4}"
 
+cnn_runtime="$root/.cache/cpu-cnn-runtime"
+if [[ -d "$cnn_runtime" ]]; then
+    export PYTHONPATH="${PYTHONPATH:+$PYTHONPATH:}$cnn_runtime"
+fi
 
 cache="${SUPERAGENT_SETUP_CACHE:-$root/.cache/setup}"
 mkdir -p -- "$cache"

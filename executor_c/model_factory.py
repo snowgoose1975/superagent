@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from .model_registry import (
+    CNN_MODEL_ID,
     MAX_RBF_TRAIN_ELEMENTS,
     MAX_RBF_TRAIN_ROWS,
     MODELS,
@@ -142,6 +143,12 @@ def build_estimator(
         pipeline = paired_text_pipeline()
     pipeline_spec = normalize_pipeline(representation, pipeline or {})
     validate_model_pipeline(model_id, pipeline_spec)
+    if model_id == CNN_MODEL_ID:
+        # The optional CNN consumes the validated raw tensor directly: no
+        # flattening transform and no retained Torch module are involved.
+        from executor_c.cnn_classifier import CnnImageClassifier
+
+        return CnnImageClassifier(params=normalized, modality=modality, seed=seed)
     from sklearn.pipeline import Pipeline
 
     steps: list[tuple[str, Any]] = []

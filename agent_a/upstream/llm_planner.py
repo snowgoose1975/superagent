@@ -24,8 +24,10 @@ import re
 from typing import Any, Callable
 
 from executor_c.model_registry import (
+    CNN_MODEL_ID,
     PAIRWISE_MODEL_ID,
     available_text_encoders,
+    cnn_pixels_pipeline,
     default_pipeline,
     normalize_params,
     normalize_pipeline,
@@ -325,6 +327,11 @@ def _system_message(context: dict[str, Any]) -> str:
         )
     if "rbf_svc" in safe_models and representations == {"image_tensor"}:
         guidance.append("For image rbf_svc, use a registered non-flattening image transform.")
+    if CNN_MODEL_ID in safe_models:
+        guidance.append(
+            "cpu_image_cnn is the optional CPU image CNN. It requires image_transform=cnn_pixels "
+            "with no feature selector; omit the pipeline to use that default."
+        )
     return (
         _BASE_SYSTEM_PROMPT
         + (" " + " ".join(guidance) if guidance else "")
@@ -689,6 +696,8 @@ class LLMPlanner:
                 )
                 transform = "spatial_pyramid" if "spatial_pyramid" in transforms else "gradient_cells"
                 default["image_transform"] = {"name": transform, "params": {}}
+            elif model == CNN_MODEL_ID and representation == "image_tensor":
+                default = cnn_pixels_pipeline()
             try:
                 pipeline = normalize_pipeline(representation, parsed.get("pipeline", default))
                 validate_model_pipeline(model, pipeline)

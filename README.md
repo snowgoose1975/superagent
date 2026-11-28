@@ -43,7 +43,11 @@ Table tasks support numeric and categorical features with linear, tree, and boos
 
 For an eligible text task, the launcher can prepare the public Qwen3-Embedding-0.6B model after the planner selects it. On first use this downloads CPU dependencies and about 1.19 GB of pinned weights. The checksum is verified before loading. Later runs with the same output root can reuse the weights and matching development embeddings. Reuse checks the data digest, partition, field order, encoder version, and runtime. `--pretrained cache-only` uses existing resources. `--pretrained disabled` disables encoder choices. [Multimodal tasks](docs/multimodal-tasks.md)
 
-Performance mode offers a signed pairwise text pipeline when the task identifies a two-field binary preference problem. It compares shared word/character TF-IDF with an optional Qwen embedding difference. Size-gated calibrated RBF classifiers can compete on table data and bounded image features. Image tasks can also use the spatial pyramid. The local planner prioritizes promising validation recipes, and both planners use the same validated candidate catalogue.
+Performance mode offers a signed pairwise text pipeline when the task identifies a two-field binary preference problem. It compares shared word/character TF-IDF with an optional Qwen embedding difference. Size-gated calibrated RBF classifiers can compete on table data and bounded image features. Image tasks can also use the spatial pyramid.
+
+An optional CPU image CNN (`cpu_image_cnn`) joins the image performance portfolio when small HW/HWC tasks meet the shape and size limits and CPU Torch is installed locally. It uses the dedicated `cnn_pixels` pipeline, stores only NumPy state, and leaves the default run and other task profiles unchanged. Install it separately with `requirements-cpu-cnn.txt`. [CPU image CNN](docs/cpu-image-cnn.md)
+
+The local planner prioritizes promising validation recipes, and both planners use the same validated candidate catalogue.
 
 ## Direct Python entry points
 

@@ -5,10 +5,12 @@ import json
 from typing import Any
 
 from executor_c.model_registry import (
+    CNN_MODEL_ID,
     MODELS,
     PAIRWISE_MODEL_ID,
     candidates_for_profile,
     available_text_encoders,
+    cnn_pixels_pipeline,
     default_pipeline,
     encoder_pipeline,
     models_for_profile,
@@ -133,6 +135,10 @@ class Planner:
             gradient = {**baseline, "image_transform": {"name": "gradient_cells", "params": {}}}
             pyramid = {**baseline, "image_transform": {"name": "spatial_pyramid", "params": {}}}
             pipeline_options = [baseline, gradient, pyramid] if performance else [baseline]
+            if performance and CNN_MODEL_ID in available:
+                # Guarantee one raw-pixel CNN proposal before the search can
+                # exhaust, while the catalogue decides whether it is available.
+                pipeline_options.insert(0, cnn_pixels_pipeline())
         else:
             pipeline_options = [None]
 
