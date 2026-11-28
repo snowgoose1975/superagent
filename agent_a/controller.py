@@ -44,7 +44,7 @@ class PackageAController:
         data_version: str,
         n_features: int,
         *,
-        max_trials: int = 3,
+        max_trials: int | None = 3,
         patience: int = 4,
         seed: int = 42,
         timeout: int = 120,
@@ -131,7 +131,7 @@ class PackageAController:
         self, context: dict[str, Any], *, remaining_budget: float | None
     ) -> dict[str, Any]:
         remaining_trials = context.get("remaining_trials")
-        if type(remaining_trials) is not int or remaining_trials < 0:
+        if remaining_trials is not None and (type(remaining_trials) is not int or remaining_trials < 0):
             raise ValueError("remaining_trials must be a nonnegative integer")
         profile = context.get("training_profile")
         if not isinstance(profile, dict):
@@ -199,8 +199,7 @@ class PackageAController:
             coverage_size = len(pending_text_recipes) or len(pending)
             coverage_possible = (
                 bool(search.get("require_family_coverage", True))
-                and type(remaining) is int
-                and remaining >= coverage_size
+                and (remaining is None or remaining >= coverage_size)
             )
             search["phase"] = "coverage" if coverage_possible and pending else (
                 "refinement" if len(context.get("history", [])) >= search.get(
@@ -270,7 +269,7 @@ class PackageAController:
 
     def decide(self, context: dict[str, Any]) -> dict[str, Any]:
         remaining_trials = context.get("remaining_trials")
-        if type(remaining_trials) is not int or remaining_trials <= 0:
+        if remaining_trials is not None and (type(remaining_trials) is not int or remaining_trials <= 0):
             return self._finish(
                 {"action": "stop", "reason": "main_trial_limit_reached"}, "trial_limit"
             )
@@ -332,7 +331,7 @@ class SchoolAController(PackageAController):
         self._events.names.clear()
         self.round_fallback_reason = None
         remaining_trials = context.get("remaining_trials")
-        if type(remaining_trials) is not int or remaining_trials <= 0:
+        if remaining_trials is not None and (type(remaining_trials) is not int or remaining_trials <= 0):
             return self._finish(
                 {"action": "stop", "reason": "main_trial_limit_reached"}, "trial_limit"
             )

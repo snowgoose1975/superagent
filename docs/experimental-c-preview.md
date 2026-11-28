@@ -35,3 +35,9 @@ Actual C-worker validation reproduced 76.85% for leaf retrieval on Vehicle
 and 71.91% for paired edits on Headlines. These do not promise a higher test
 score. The preview's normal `run-task.sh` path still omits these candidates
 unless explicitly opted in.
+
+For normal automatic candidate selection use `bash run-preview.sh <task-directory>`
+without a variant. The launcher offers the experimental candidates only when
+they match the input contract. No trial is forced and no fixed trial limit is
+applied unless `--max-trials` is supplied. Early stopping, resource guards,
+and school budget/call limits still apply.

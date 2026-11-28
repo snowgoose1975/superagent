@@ -6,6 +6,7 @@ import argparse
 import copy
 import hashlib
 import json
+from itertools import count
 import sys
 import time
 import uuid
@@ -499,7 +500,7 @@ def run_project(
     test_config_path: str | Path | None = None,
     task_directory: str | Path | None = None,
     gateway_factory: Callable[[dict[str, Any] | None, Path], Any] | None = None,
-    max_trials: int = 20,
+    max_trials: int | None = 20,
     pretrained: str = "disabled",
     encoder_no_time_limit: bool = False,
     performance: bool = False,
@@ -516,6 +517,8 @@ def run_project(
         raise ValueError("--encoder-no-time-limit requires --pretrained cache-only or download")
     if planner_mode not in {"offline", "school"}:
         raise ValueError("planner_mode must be offline or school")
+    if max_trials is not None and (type(max_trials) is not int or max_trials < 1):
+        raise ValueError("max_trials must be a positive integer")
     if experimental_c is not None and (experimental_c not in {"leaf", "edits"} or not performance):
         raise ValueError("experimental C candidates require performance mode")
     development_cache = (
@@ -643,7 +646,7 @@ def run_project(
 
                 try:
                     preflight = discover_task_directory(
-                        Path(task_directory), session_dir / "budget_input", max_trials=max_trials,
+                        Path(task_directory), session_dir / "budget_input", max_trials=max_trials or 20,
                     )
                 except TaskDirectoryError:
                     pass
@@ -664,7 +667,7 @@ def run_project(
                         raise
                     record_b_fallback("layout")
             discovered = preflight if b_analysis == "llm" and resolution is None else discover_task_directory(
-                Path(task_directory), session_dir / "task_input", max_trials=max_trials,
+                Path(task_directory), session_dir / "task_input", max_trials=max_trials or 20,
                 resolution=resolution,
             )
             spec = discovered["task_spec"]
@@ -803,12 +806,13 @@ def run_project(
             flush=True,
         )
         policy = spec["train_policy"]
+        trial_limit = None if task_directory is not None and max_trials is None else policy["max_trials"]
         if planner is None:
             planner_kwargs = {
                 "task_id": spec["task_id"],
                 "data_version": spec["data_version"],
                 "n_features": manifest["n_features"],
-                "max_trials": policy["max_trials"],
+                "max_trials": trial_limit,
                 "seed": policy["random_seed"],
                 "timeout": policy["timeout_seconds"],
                 "search_profile": search_profile,
@@ -850,7 +854,7 @@ def run_project(
             "search_started",
             stage="search",
             status="started",
-            details={"max_trials": policy["max_trials"]},
+            details={"max_trials": trial_limit},
         )
         summary["performance_mode"] = performance
         representation = manifest.get("representation", "dense_numeric")
@@ -867,7 +871,7 @@ def run_project(
             n_features=manifest["n_features"],
             image_shape=manifest.get("modality", {}).get("image_shape"),
             min_class_count=min(class_counts, default=0),
-            experimental_c=experimental_c,
+            experimental_c=experimental_c or "auto",
             native_columns=len(spec.get("feature_columns", ())),
             all_categorical=bool(spec.get("feature_types")) and all(
                 kind == "categorical" for kind in spec["feature_types"].values()
@@ -907,7 +911,11 @@ def run_project(
             summary.setdefault("rejected_decisions", []).append(detail)
             log_event("planner_decision_rejected", stage="search", status="failed", details=detail)
 
-        for trial in range(1, policy["max_trials"] + 1):
+        for trial in (count(1) if trial_limit is None else range(1, trial_limit + 1)):
+            recent_rejections = summary.get("rejected_decisions", [])[-3:]
+            if trial_limit is None and [x["trial"] for x in recent_rejections] == list(range(trial - 3, trial)):
+                summary["stop_reason"] = "consecutive_rejected_decisions"
+                break
             elapsed = time.monotonic() - session_started
             if session_deadline_enabled:
                 if elapsed + search_config["finalize_reserve_seconds"] >= search_config[
@@ -940,7 +948,7 @@ def run_project(
                 },
                 "capabilities": trial_catalogue,
                 "history": history,
-                "remaining_trials": policy["max_trials"] - trial + 1,
+                "remaining_trials": None if trial_limit is None else trial_limit - trial + 1,
                 "search": {
                     "performance": performance,
                     "elapsed_seconds": round(elapsed, 3),
@@ -1123,7 +1131,7 @@ def run_project(
         offsets = search_config["confirmation_seed_offsets"] if search_config else []
         if offsets:
             rejected_trials = len(summary.get("rejected_decisions", []))
-            remaining_trials = policy["max_trials"] - len(history) - rejected_trials
+            remaining_trials = (len(offsets) if trial_limit is None else trial_limit - len(history) - rejected_trials)
             active_gateway = gateway if gateway is not None else getattr(planner, "gateway", None)
             usage_status = (
                 active_gateway.metadata().get("usage_status")
@@ -1789,7 +1797,7 @@ def main(argv: list[str] | None = None) -> int:
             search_config_path=args.search_config,
             test_config_path=args.test_config,
             task_directory=args.task,
-            max_trials=args.max_trials if args.max_trials is not None else (80 if args.performance else 20),
+            max_trials=args.max_trials if args.max_trials is not None else (None if automatic and args.performance else 20),
             performance=args.performance,
             require_complete=args.require_complete,
             pretrained=args.pretrained or ("download" if automatic else "disabled"),

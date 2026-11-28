@@ -32,7 +32,7 @@ def decide(context: dict[str, Any]) -> dict[str, Any]:
         remaining = None
     else:
         remaining = float(remaining_raw)
-    max_experiments = int(context["max_experiments"])
+    max_experiments = context["max_experiments"]
     patience = int(context.get("patience", 3))
     search = context.get("search") or {}
     expanded = context.get("search_profile") == "expanded"
@@ -44,7 +44,7 @@ def decide(context: dict[str, Any]) -> dict[str, Any]:
         and search.get("phase") == "coverage"
         and isinstance(pending, list)
         and isinstance(pending_recipes, list)
-        and len(history) + coverage_size <= max_experiments
+        and (max_experiments is None or len(history) + coverage_size <= max_experiments)
     )
 
     if remaining is not None and remaining <= 0.0:
@@ -52,7 +52,7 @@ def decide(context: dict[str, Any]) -> dict[str, Any]:
             "action": "stop",
             "reason": f"budget_exhausted (remaining {remaining:.4f} RMB)",
         }
-    if len(history) >= max_experiments:
+    if max_experiments is not None and len(history) >= max_experiments:
         return {
             "action": "stop",
             "reason": f"max_experiments_reached ({len(history)}/{max_experiments})",

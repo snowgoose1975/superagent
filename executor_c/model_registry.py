@@ -755,12 +755,12 @@ def runtime_capabilities(
         and (model_id != PAIRWISE_MODEL_ID or pairwise_text)
         and (model_id != CNN_MODEL_ID or cnn_supported)
         and (model_id != LEAF_MODEL_ID or (
-            experimental_c == "leaf" and performance and native_table and all_categorical
+            experimental_c in {"leaf", "auto"} and performance and native_table and all_categorical
             and n_classes == 2 and n_train is not None and 1 <= n_train <= MAX_LEAF_ROWS
             and native_columns is not None and 1 <= native_columns <= MAX_LEAF_COLUMNS
         ))
     }
-    if not (experimental_c == "edits" and pairwise_text and performance
+    if not (experimental_c in {"edits", "auto"} and pairwise_text and performance
             and n_train is not None and 1 <= n_train <= MAX_EDIT_ROWS):
         result["pipeline_components"]["text_encoder"][TEXT_ENCODER_ID]["parameters"][
             "lexical"

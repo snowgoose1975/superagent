@@ -104,3 +104,24 @@ e.LocalTextEncoder._encode = encode
     history = json.loads((root / summary["history_path"]).read_text())
     assert history["plan"]["pipeline"]["text_encoder"]["params"]["lexical"] == EDIT_LEXICAL
     assert any(root.glob("runs/**/edit_contrast.snapshot.py"))
+
+
+def test_auto_offers_leaf_without_forcing_first_trial_or_capping(tmp_path):
+    source = _task(tmp_path, text=False)
+    root = tmp_path / "output"
+
+    class Controller:
+        def decide(self, context):
+            assert context["remaining_trials"] is None
+            assert LEAF_MODEL_ID in context["capabilities"]["models"]
+            if context["history"]:
+                return {"action": "stop", "reason": "test search finished"}
+            return {"action": "run", "model": "logistic_regression", "params": {}, "reason": "control"}
+
+    pytest.importorskip("xgboost")
+    summary = main.read_json(main.run_project(
+        task_directory=source, output_root=root, controller=Controller(),
+        performance=True, max_trials=None,
+    ))
+    assert summary["stop_reason"] == "test search finished"
+    assert summary["test_evaluation"]["status"] == "success"
