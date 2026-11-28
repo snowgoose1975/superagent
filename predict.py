@@ -143,7 +143,9 @@ def predict_bundle(
                 vectors, stats = encoder.transform(
                     X, modality["text_columns"], pipeline["text_encoder"]["params"]["field_mode"]
                 )
-                if pipeline["text_encoder"]["params"].get("lexical") == "char_tfidf":
+                from executor_c.model_registry import HYBRID_LEXICAL
+
+                if pipeline["text_encoder"]["params"].get("lexical") in HYBRID_LEXICAL:
                     from executor_c.model_factory import pack_encoder_features
 
                     X = pack_encoder_features(X, vectors)

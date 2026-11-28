@@ -28,6 +28,9 @@ from executor_c.diagnostics import make_diagnostics, publish_final, read_worker_
 from executor_c.model_registry import (
     CNN_IMAGE_TRANSFORM,
     CNN_MODEL_ID,
+    EDIT_LEXICAL,
+    LEAF_MODEL_ID,
+    NATIVE_TABLE_MODELS,
     cnn_manifest_supported,
     cpu_torch_available,
 )
@@ -189,7 +192,7 @@ def execute(
                 "npy_reader.snapshot.py",
             ),
         }
-        if plan.get("model") == "catboost":
+        if plan.get("model") in NATIVE_TABLE_MODELS:
             source_paths["native_table.py"] = (
                 Path(__file__).with_name("native_table.py"), "native_table.snapshot.py",
             )
@@ -199,6 +202,17 @@ def execute(
                 "cnn_classifier.snapshot.py",
             )
         pipeline = plan.get("pipeline")
+        if plan.get("model") == LEAF_MODEL_ID:
+            source_paths["leaf_neighbours.py"] = (
+                Path(__file__).with_name("leaf_neighbours.py"), "leaf_neighbours.snapshot.py",
+            )
+        if isinstance(pipeline, dict):
+            encoder = pipeline.get("text_encoder")
+            params = encoder.get("params") if isinstance(encoder, dict) else None
+            if isinstance(params, dict) and params.get("lexical") == EDIT_LEXICAL:
+                source_paths["edit_contrast.py"] = (
+                    Path(__file__).with_name("edit_contrast.py"), "edit_contrast.snapshot.py",
+                )
         if isinstance(pipeline, dict) and "text_encoder" in pipeline:
             source_paths["text_encoder.py"] = (
                 Path(__file__).with_name("text_encoder.py"), "text_encoder.snapshot.py",

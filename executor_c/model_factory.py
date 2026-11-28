@@ -6,6 +6,9 @@ from typing import Any
 
 from .model_registry import (
     CNN_MODEL_ID,
+    EDIT_LEXICAL,
+    HYBRID_LEXICAL,
+    LEAF_MODEL_ID,
     MAX_RBF_TRAIN_ELEMENTS,
     MAX_RBF_TRAIN_ROWS,
     MODELS,
@@ -84,6 +87,10 @@ def _classifier(model_id: str, params: dict[str, Any], seed: int) -> Any:
         from xgboost import XGBClassifier
 
         return XGBClassifier(**params, **fixed, random_state=seed)
+    if model_id == LEAF_MODEL_ID:
+        from executor_c.leaf_neighbours import LeafNeighbourClassifier
+
+        return LeafNeighbourClassifier(random_state=seed)
     if model_id == "catboost":
         from catboost import CatBoostClassifier
 
@@ -198,7 +205,7 @@ def build_estimator(
             )
         else:
             steps.append(("text_vectorizer", vectorize()))
-    elif pipeline_spec.get("text_encoder", {}).get("params", {}).get("lexical") == "char_tfidf":
+    elif pipeline_spec.get("text_encoder", {}).get("params", {}).get("lexical") in HYBRID_LEXICAL:
         from sklearn.compose import ColumnTransformer
         from sklearn.feature_extraction.text import TfidfVectorizer
         from sklearn.preprocessing import FunctionTransformer
@@ -212,11 +219,22 @@ def build_estimator(
             from sklearn.pipeline import FeatureUnion
 
             lexical_settings = {"min_df": 2, "max_features": 40_000, "sublinear_tf": True}
+            edits = pipeline_spec["text_encoder"]["params"]["lexical"] == EDIT_LEXICAL
+            if edits:
+                import numpy as np
+
+                lexical_settings["dtype"] = np.float32
             vectorizer = FeatureUnion([
                 ("char", TfidfVectorizer(analyzer="char", ngram_range=(2, 5), **lexical_settings)),
                 ("word", TfidfVectorizer(analyzer="word", ngram_range=(1, 2), **lexical_settings)),
             ])
-            steps.append(("paired_features", PairwiseTextFeatures(vectorizer, semantic_weight=0.5)))
+            if edits:
+                from executor_c.edit_contrast import PairwiseEditFeatures
+
+                features = PairwiseEditFeatures(vectorizer)
+            else:
+                features = PairwiseTextFeatures(vectorizer, semantic_weight=0.5)
+            steps.append(("paired_features", features))
         else:
             transformers = [
                 (f"char_{index}", TfidfVectorizer(analyzer="char", ngram_range=(2, 5),

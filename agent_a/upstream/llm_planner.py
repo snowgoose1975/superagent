@@ -25,6 +25,7 @@ from typing import Any, Callable
 
 from executor_c.model_registry import (
     CNN_MODEL_ID,
+    EDIT_LEXICAL,
     PAIRWISE_MODEL_ID,
     available_text_encoders,
     cnn_pixels_pipeline,
@@ -323,7 +324,7 @@ def _system_message(context: dict[str, Any]) -> str:
         guidance.append(
             "For documented binary preferences, paired_logistic_regression compares both text fields "
             "with the same vocabulary. Its default is separate word_char TF-IDF. An encoder "
-            "pipeline for this model must use separate fields and lexical=char_tfidf."
+            "pipeline for this model must use separate fields and a listed lexical hybrid mode."
         )
     if "rbf_svc" in safe_models and representations == {"image_tensor"}:
         guidance.append("For image rbf_svc, use a registered non-flattening image transform.")
@@ -713,8 +714,13 @@ class LLMPlanner:
         uses_encoder = pipeline is not None and "text_encoder" in pipeline
         if uses_encoder:
             offered = available_text_encoders(context.get("capabilities") or {})
-            if pipeline["text_encoder"]["name"] not in offered:
+            encoder = pipeline["text_encoder"]
+            if encoder["name"] not in offered:
                 return self._fallback_plan(context, "Local text encoder is not available")
+            if encoder["params"].get("lexical") == EDIT_LEXICAL:
+                choices = offered[encoder["name"]].get("parameters", {}).get("lexical", {}).get("choices", [])
+                if EDIT_LEXICAL not in choices:
+                    return self._fallback_plan(context, "Paired edit features are not available")
         if (
             representation != "raw_text"
             and search.get("phase") == "coverage"

@@ -31,7 +31,10 @@ from evaluation_d.metric_contracts import metric_in_domain, validate_metric_spec
 from executor_c.contracts import ContractError, read_json, resolve_data_path, sha256_file, validate_plan, write_json
 from executor_c.diagnostics import safe_history_view
 from executor_c.executor import execute
-from executor_c.model_registry import default_pipeline, runtime_capabilities
+from executor_c.model_registry import (
+    EDIT_LEXICAL, LEAF_MODEL_ID, NATIVE_TABLE_MODELS, PAIRWISE_MODEL_ID,
+    default_pipeline, runtime_capabilities,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 TASK_FIELDS = {
@@ -295,7 +298,7 @@ def freeze_best(
                 "label_mapping_path": "label_mapping.json",
             },
         )
-    if is_v1 and best["plan"]["model"] == "catboost":
+    if is_v1 and best["plan"]["model"] in NATIVE_TABLE_MODELS:
         bundle["input_representation"] = "native_table"
         bundle["preprocessing"] = spec.get("preprocessing", {})
     if members:
@@ -389,6 +392,7 @@ def _execute_trial(
     encoder_available: bool = False,
     encoder_no_time_limit: bool = False,
     performance: bool = False,
+    development_cache: Path | None = None,
 ) -> dict[str, Any]:
     experiment_id = plan["experiment_id"]
     write_json(
@@ -425,7 +429,7 @@ def _execute_trial(
                 **({"no_time_limit": True} if performance else {}),
                 encoder_runtime={
                     "enabled": True,
-                    "feature_cache": str(root / ".cache" / "development-embeddings"),
+                    "feature_cache": str(development_cache or root / ".cache" / "development-embeddings"),
                     "weights": weights, "no_time_limit": encoder_no_time_limit,
                 },
             )
@@ -502,6 +506,8 @@ def run_project(
     require_complete: bool = False,
     b_analysis: str = "rules",
     task_documents: list[str] | None = None,
+    experimental_c: str | None = None,
+    resource_root: Path | None = None,
 ) -> Path:
     """Run discovery, validation search, freezing, and independent test evaluation."""
     if pretrained not in ENCODER_MODES:
@@ -510,6 +516,11 @@ def run_project(
         raise ValueError("--encoder-no-time-limit requires --pretrained cache-only or download")
     if planner_mode not in {"offline", "school"}:
         raise ValueError("planner_mode must be offline or school")
+    if experimental_c is not None and (experimental_c not in {"leaf", "edits"} or not performance):
+        raise ValueError("experimental C candidates require performance mode")
+    development_cache = (
+        resource_root.resolve() / ".cache" / "development-embeddings" if resource_root else None
+    )
     if b_analysis not in {"rules", "llm"}:
         raise ValueError("b_analysis must be rules or llm")
     if b_analysis == "llm" and (task_directory is None or planner_mode != "school"):
@@ -856,6 +867,11 @@ def run_project(
             n_features=manifest["n_features"],
             image_shape=manifest.get("modality", {}).get("image_shape"),
             min_class_count=min(class_counts, default=0),
+            experimental_c=experimental_c,
+            native_columns=len(spec.get("feature_columns", ())),
+            all_categorical=bool(spec.get("feature_types")) and all(
+                kind == "categorical" for kind in spec["feature_types"].values()
+            ),
             native_table=(
                 "native_train.json" in prepared.get("artifact_sha256", {})
                 and "text" not in spec.get("feature_types", {}).values()
@@ -863,6 +879,29 @@ def run_project(
             performance=performance,
         )
         summary["available_models"] = sorted(catalogue["models"])
+        experimental_seed = None
+        if experimental_c == "leaf":
+            if LEAF_MODEL_ID not in catalogue["models"]:
+                raise ValueError("The leaf candidate requires a small binary categorical native table and XGBoost")
+            experimental_seed = {
+                "action": "run", "model": LEAF_MODEL_ID, "params": {},
+                "reason": "Compare bounded tree-leaf retrieval with the search portfolio",
+            }
+        elif experimental_c == "edits":
+            lexical = catalogue["pipeline_components"]["text_encoder"][ENCODER_ID]["parameters"]["lexical"]
+            if (PAIRWISE_MODEL_ID not in catalogue["models"] or EDIT_LEXICAL not in lexical["choices"]
+                    or local_encoder not in {"cached", "downloadable"}):
+                raise ValueError("The edit candidate requires a small binary preference task and an available Qwen encoder")
+            experimental_seed = {
+                "action": "run", "model": PAIRWISE_MODEL_ID, "params": {"C": 0.3},
+                "reason": "Compare paired lexical edits and signed Qwen features",
+                "pipeline": {"text_encoder": {"name": ENCODER_ID, "params": {
+                    "field_mode": "separate", "lexical": EDIT_LEXICAL,
+                }}},
+            }
+        if experimental_seed:
+            summary["experimental_c"] = {"variant": experimental_c, "trial": 1}
+
         def reject_decision(trial: int, message: str) -> None:
             detail = {"trial": trial, "code": "PLAN_INVALID", "message": message}
             summary.setdefault("rejected_decisions", []).append(detail)
@@ -922,7 +961,11 @@ def run_project(
                 status="started",
                 details={"trial": trial},
             )
-            decision = planner.decide(copy.deepcopy(context))
+            is_experimental_seed = trial == 1 and experimental_seed is not None
+            decision = experimental_seed if is_experimental_seed else planner.decide(copy.deepcopy(context))
+            decision_source = "experimental_c" if is_experimental_seed else getattr(
+                planner, "last_decision_source", mode,
+            )
             round_fallback = getattr(planner, "round_fallback_reason", None)
             if round_fallback:
                 detail = {"trial": trial, "error_code": round_fallback, "mode": "offline_rules"}
@@ -957,7 +1000,7 @@ def run_project(
                     "trial": trial,
                     "action": decision["action"],
                     "model": decision.get("model"),
-                    "decision_source": getattr(planner, "last_decision_source", mode),
+                    "decision_source": decision_source,
                 },
             )
             if decision["action"] == "stop":
@@ -1019,15 +1062,15 @@ def run_project(
                     "experiment_id": experiment_id,
                     "phase": decision.get("phase", "search"),
                     "model": plan["model"],
-                    "decision_source": getattr(planner, "last_decision_source", mode),
+                    "decision_source": decision_source,
                 },
             )
             entry = _execute_trial(
                 trial=trial,
                 decision=decision,
                 plan=plan,
-                decision_source=getattr(planner, "last_decision_source", mode),
-                display_source="offline_rules" if local_only_reason or round_fallback else (
+                decision_source=decision_source,
+                display_source="experimental_c" if is_experimental_seed else "offline_rules" if local_only_reason or round_fallback else (
                     "school_llm" if getattr(planner, "last_decision_source", None) == "llm"
                     else "offline_rules" if planner_mode == "school" else mode
                 ),
@@ -1036,6 +1079,7 @@ def run_project(
                 session_dir=session_dir,
                 spec=spec,
                 scorer=scorer,
+                development_cache=development_cache,
                 pretrained=pretrained,
                 encoder_available=encoder_available,
                 download_timeout=download_timeout,
@@ -1203,6 +1247,7 @@ def run_project(
                         spec=spec,
                         scorer=scorer,
                         pretrained=pretrained,
+                        development_cache=development_cache,
                         encoder_available="text_encoder" in plan.get("pipeline", {}),
                         download_timeout=0,
                         encoder_no_time_limit=long_encoder_run,
@@ -1571,6 +1616,10 @@ def main(argv: list[str] | None = None) -> int:
     task_input.add_argument("--task", type=Path, help="Discover the task directory and evaluate the frozen model")
     task_input.add_argument("--config", type=Path, help="Use a manual TaskSpec for development")
     run_parser.add_argument("--output-root", type=Path)
+    run_parser.add_argument("--resource-root", type=Path,
+                            help="Reuse an existing project's credentials, task ledgers, and development cache")
+    run_parser.add_argument("--experimental-c", choices=("leaf", "edits"),
+                            help="Run a specific experimental Module C candidate before normal search")
     run_parser.add_argument("--planner", choices=("offline", "school"), default="offline")
     run_parser.add_argument("--pretrained", choices=ENCODER_MODES,
                             help="Local text encoder policy. Task-directory runs default to on-demand download")
@@ -1688,12 +1737,13 @@ def main(argv: list[str] | None = None) -> int:
                 gateway_tariff = billing_profile or config.get("pricing_profile")
                 if gateway_tariff:
                     print(f"[Gateway cost estimate] {gateway_tariff}", flush=True)
-                # Load settings only from this project's .env after budget routing.
+                # Preview runs can intentionally share the original course budget ledger.
+                resource_root = args.resource_root.resolve() if args.resource_root else PROJECT_ROOT
                 task_budget = None
                 if billing_profile:
                     from evaluation_d.task_budget import TaskBudgetLedger
 
-                    ledger_root = PROJECT_ROOT if automatic else root
+                    ledger_root = resource_root if automatic else root
                     budget_id = args.task_budget_id
                     if automatic:
                         report_path = session_dir / (
@@ -1719,7 +1769,7 @@ def main(argv: list[str] | None = None) -> int:
                         "Later runs of this task share the ledger.",
                         flush=True,
                     )
-                api_key = load_api_key(PROJECT_ROOT / ".env")
+                api_key = load_api_key(resource_root / ".env")
                 print("School API mode. Credentials loaded from the project .env.", flush=True)
                 return SchoolGateway(
                     config,
@@ -1746,6 +1796,8 @@ def main(argv: list[str] | None = None) -> int:
             encoder_no_time_limit=args.encoder_no_time_limit,
             b_analysis=args.b_analysis,
             task_documents=args.task_doc,
+            experimental_c=args.experimental_c,
+            resource_root=args.resource_root,
         )
         return 0 if read_json(path)["status"] == "success" else 1
     except (EOFError, KeyboardInterrupt):

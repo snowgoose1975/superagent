@@ -11,9 +11,16 @@ from dataclasses import dataclass
 from typing import Any
 
 CAPABILITY_SCHEMA_VERSION = "2.0"
-REGISTRY_VERSION = "1.5"
+REGISTRY_VERSION = "1.6"
 TEXT_ENCODER_ID = "qwen3_embedding_0_6b"
 PAIRWISE_MODEL_ID = "paired_logistic_regression"
+LEAF_MODEL_ID = "xgboost_leaf_neighbours"
+EDIT_LEXICAL = "char_tfidf_edits"
+HYBRID_LEXICAL = ("char_tfidf", EDIT_LEXICAL)
+NATIVE_TABLE_MODELS = ("catboost", LEAF_MODEL_ID)
+MAX_LEAF_ROWS = 12_000
+MAX_LEAF_COLUMNS = 32
+MAX_EDIT_ROWS = 20_000
 CNN_MODEL_ID = "cpu_image_cnn"
 CNN_IMAGE_TRANSFORM = "cnn_pixels"
 MAX_RBF_TRAIN_ROWS = 12_000
@@ -229,6 +236,12 @@ MODELS: dict[str, Model] = {
         candidates=({}, {"depth": 4}, {"depth": 8},
                     {"iterations": 1000, "learning_rate": 0.03}),
     ),
+    LEAF_MODEL_ID: Model(
+        LEAF_MODEL_ID, LEAF_MODEL_ID, {},
+        {"n_estimators": 400, "max_depth": 7, "leaf_neighbours": 32,
+         "neighbour_weight": 0.3, "n_jobs": 1},
+        candidates=({},),
+    ),
     "hist_gradient_boosting": Model(
         "hist_gradient_boosting", "hist_gradient_boosting",
         {
@@ -375,7 +388,7 @@ def model_capability(model_id: str) -> dict[str, Any]:
         "parameters": {name: spec.as_dict() for name, spec in model.parameters.items()},
         "representations": list(model.representations),
         "supports_binary": True,
-        "supports_multiclass": model_id != PAIRWISE_MODEL_ID,
+        "supports_multiclass": model_id not in {PAIRWISE_MODEL_ID, LEAF_MODEL_ID},
         "predict_proba": True,
         "fixed_settings": copy.deepcopy(model.fixed_settings),
         "profiles": list(model.profiles),
@@ -435,7 +448,7 @@ def capabilities() -> dict[str, Any]:
                     "supported_models": ["logistic_regression", PAIRWISE_MODEL_ID],
                     "parameters": {
                         "field_mode": {"type": "enum", "choices": ["shared", "separate"]},
-                        "lexical": {"type": "enum", "choices": ["none", "char_tfidf"]},
+                        "lexical": {"type": "enum", "choices": ["none", *HYBRID_LEXICAL]},
                     },
                     "weights_mb": 1190,
                     "device": "cpu or cuda",
@@ -559,8 +572,8 @@ def normalize_pipeline(representation: str, pipeline: Any) -> dict[str, Any]:
             raise ValueError("text encoder field_mode must be shared or separate")
         normalized.pop("text_vectorizer")
         lexical = encoder["params"].get("lexical", "none")
-        if lexical not in ("none", "char_tfidf"):
-            raise ValueError("text encoder lexical must be none or char_tfidf")
+        if lexical not in ("none", *HYBRID_LEXICAL):
+            raise ValueError("unsupported text encoder lexical mode")
         params = {"field_mode": mode}
         if lexical != "none":
             params["lexical"] = lexical
@@ -672,7 +685,8 @@ def validate_model_pipeline(model_id: str, pipeline: dict[str, Any]) -> None:
     encoder = pipeline.get("text_encoder")
     if model_id == PAIRWISE_MODEL_ID:
         if encoder is not None:
-            if encoder["params"] != {"field_mode": "separate", "lexical": "char_tfidf"}:
+            if (encoder["params"]["field_mode"] != "separate"
+                    or encoder["params"].get("lexical") not in HYBRID_LEXICAL):
                 raise ValueError("paired_logistic_regression requires separate Qwen plus character TF-IDF")
         else:
             vectorizer = pipeline.get("text_vectorizer", {})
@@ -680,6 +694,8 @@ def validate_model_pipeline(model_id: str, pipeline: dict[str, Any]) -> None:
                 raise ValueError("paired_logistic_regression requires TF-IDF with separate input fields")
     elif encoder is not None and model_id != "logistic_regression":
         raise ValueError("text_encoder requires logistic_regression or paired_logistic_regression")
+    elif encoder is not None and encoder["params"].get("lexical") == EDIT_LEXICAL:
+        raise ValueError("edit features require paired_logistic_regression")
     if model_id == "rbf_svc" and pipeline.get("image_transform", {}).get("name") == "flatten_scale":
         raise ValueError("rbf_svc requires an image feature transform with bounded output width")
 
@@ -695,9 +711,12 @@ def runtime_capabilities(
     image_shape: list[int] | None = None,
     n_validation: int | None = None,
     n_classes: int | None = None,
+    experimental_c: str | None = None,
+    all_categorical: bool = False,
+    native_columns: int | None = None,
 ) -> dict[str, Any]:
     result = capabilities()
-    optional_modules = {"catboost": "catboost", "xgboost": "xgboost"}
+    optional_modules = {"catboost": "catboost", "xgboost": "xgboost", LEAF_MODEL_ID: "xgboost"}
     rbf_width = n_features
     cnn_supported = (
         performance
@@ -735,7 +754,17 @@ def runtime_capabilities(
         and (model_id != "rbf_svc" or rbf_size_supported)
         and (model_id != PAIRWISE_MODEL_ID or pairwise_text)
         and (model_id != CNN_MODEL_ID or cnn_supported)
+        and (model_id != LEAF_MODEL_ID or (
+            experimental_c == "leaf" and performance and native_table and all_categorical
+            and n_classes == 2 and n_train is not None and 1 <= n_train <= MAX_LEAF_ROWS
+            and native_columns is not None and 1 <= native_columns <= MAX_LEAF_COLUMNS
+        ))
     }
+    if not (experimental_c == "edits" and pairwise_text and performance
+            and n_train is not None and 1 <= n_train <= MAX_EDIT_ROWS):
+        result["pipeline_components"]["text_encoder"][TEXT_ENCODER_ID]["parameters"][
+            "lexical"
+        ]["choices"].remove(EDIT_LEXICAL)
     if CNN_MODEL_ID not in result["models"]:
         result["pipeline_components"]["image_transform"].pop(CNN_IMAGE_TRANSFORM, None)
     if PAIRWISE_MODEL_ID not in result["models"]:
@@ -756,7 +785,7 @@ def models_for_profile(profile: str, representations: list[str] | None = None) -
         if profile in model.profiles and allowed.intersection(model.representations)
         and model_id not in {
             "catboost", "xgboost", "linear_svc", "rbf_svc", "sgd_logistic",
-            PAIRWISE_MODEL_ID, CNN_MODEL_ID,
+            PAIRWISE_MODEL_ID, CNN_MODEL_ID, LEAF_MODEL_ID,
         }
     ]
 

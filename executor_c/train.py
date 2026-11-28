@@ -33,6 +33,8 @@ from executor_c.model_factory import build_estimator, pack_encoder_features
 from executor_c.diagnostics import experiment_signature, make_diagnostics, write_worker_snapshot
 from executor_c.model_registry import (
     CNN_MODEL_ID,
+    HYBRID_LEXICAL,
+    NATIVE_TABLE_MODELS,
     cnn_manifest_supported,
     cpu_torch_available,
 )
@@ -245,7 +247,7 @@ def run(plan_path: Path, manifest_path: Path, run_dir: Path) -> None:
                     )
                 except EncoderError as exc:
                     raise ContractError(exc.code, str(exc)) from exc
-                if encoder_config["params"].get("lexical") == "char_tfidf":
+                if encoder_config["params"].get("lexical") in HYBRID_LEXICAL:
                     matrix = pack_encoder_features(text, matrix)
                 matrices.append(matrix)
                 stats.append(record)
@@ -255,7 +257,7 @@ def run(plan_path: Path, manifest_path: Path, run_dir: Path) -> None:
                 "device": encoder.device, "partitions": stats,
                 "weights": encoder_runtime["weights"],
             })
-        elif plan["model"] == "catboost":
+        elif plan["model"] in NATIVE_TABLE_MODELS:
             from executor_c.native_table import load_native_tables
 
             X_train, X_valid, cat_columns = load_native_tables(

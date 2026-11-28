@@ -1,0 +1,106 @@
+"""Experimental C routes use ordinary validation, freeze, and final prediction."""
+import csv
+import json
+import os
+
+import pytest
+
+import main
+from evaluation_d.school_gateway import SchoolGateway
+from executor_c.model_registry import EDIT_LEXICAL, LEAF_MODEL_ID
+
+
+def _task(tmp_path, *, text):
+    source = tmp_path / "task"
+    source.mkdir()
+    headers = ["body_a", "body_b"] if text else ["slot", "channel"]
+    for split, count in (("train", 40), ("val", 12), ("test", 10)):
+        with (source / f"{split}.csv").open("w", newline="") as f:
+            writer = csv.writer(f)
+            writer.writerow([*headers, "target"])
+            for i in range(count):
+                label = i % 2
+                if text:
+                    good = f"x excellent detailed story for today's local audience {i}"
+                    other = f"y ordinary announcement without additional context today {i}"
+                    values = (good, other) if label else (other, good)
+                else:
+                    values = ("morning" if label else "night", ["web", "phone", "store"][i % 3])
+                writer.writerow([*values, label])
+    description = "The target column is target. Report accuracy. "
+    if text:
+        description += ("Compare the two text fields `body_a` and `body_b`. "
+                        "1 if A wins and 0 if B wins.")
+    else:
+        description += "Use the categorical features slot and channel."
+    (source / "README.md").write_text(description)
+    return source
+
+
+def _gateway(tmp_path, calls):
+    config = json.loads((main.PROJECT_ROOT / "configs/school-api.json").read_text())
+
+    def transport(_request, _timeout):
+        calls.append(1)
+        body = {"choices": [{"message": {"content": json.dumps({
+            "model": "logistic_regression", "params": {},
+        })}}], "usage": {"prompt_tokens": 10, "completion_tokens": 10, "total_tokens": 20}}
+        return 200, {}, json.dumps(body).encode()
+
+    return SchoolGateway(config, "synthetic", tmp_path, transport=transport, max_calls=1)
+
+
+def test_leaf_seed_then_school_and_final_test(tmp_path):
+    pytest.importorskip("xgboost")
+    source = _task(tmp_path, text=False)
+    root = tmp_path / "runs"
+    calls = []
+    summary = main.read_json(main.run_project(
+        task_directory=source, output_root=root, planner_mode="school",
+        gateway=_gateway(tmp_path / "gateway", calls), experimental_c="leaf",
+        performance=True, max_trials=2,
+    ))
+    assert summary["status"] == "success", summary
+    assert calls == [1]
+    history = [json.loads(x) for x in (root / summary["history_path"]).read_text().splitlines()]
+    assert history[0]["plan"]["model"] == LEAF_MODEL_ID
+    assert history[0]["decision_source"] == "experimental_c"
+    assert history[0]["status"] == "success"
+    assert history[1]["decision_source"] == "llm"
+    bundle = main.read_json(root / summary["bundle_path"])
+    assert bundle["input_representation"] == "native_table"
+    assert summary["test_evaluation"]["status"] == "success"
+
+
+def test_edits_seed_freezes_and_predicts_in_child(tmp_path, monkeypatch):
+    source = _task(tmp_path, text=True)
+    script = tmp_path / "sitecustomize.py"
+    script.write_text('''
+import numpy as np
+from executor_c import text_encoder as e
+def prepare(*args, **kwargs):
+    return {"weight_cache_hit": True, "asset_bytes": 128, "prepare_seconds": 0.0}
+def encode(self, texts):
+    vectors = np.zeros((len(texts), e.DIMENSION), dtype=np.float32)
+    for index, text in enumerate(texts):
+        vectors[index, 0 if text.startswith("x ") else 1] = 1
+    return vectors
+e.prepare_weights = prepare
+e.LocalTextEncoder._encode = encode
+''')
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join((str(main.PROJECT_ROOT), str(tmp_path))))
+    monkeypatch.setattr(main, "prepare_weights", lambda *_a, **_k: {
+        "weight_cache_hit": True, "asset_bytes": 128, "prepare_seconds": 0.0,
+    })
+    monkeypatch.setattr(main, "encoder_status", lambda *_a, **_k: "cached")
+    root = tmp_path / "output"
+    summary = main.read_json(main.run_project(
+        task_directory=source, output_root=root, performance=True, max_trials=1,
+        experimental_c="edits", pretrained="cache-only",
+    ))
+    assert summary["status"] == "success", summary
+    assert summary["test_evaluation"]["status"] == "success"
+    assert summary["test_evaluation"]["value"] == 1.0
+    history = json.loads((root / summary["history_path"]).read_text())
+    assert history["plan"]["pipeline"]["text_encoder"]["params"]["lexical"] == EDIT_LEXICAL
+    assert any(root.glob("runs/**/edit_contrast.snapshot.py"))

@@ -1,0 +1,37 @@
+# Experimental Module C preview
+
+These candidates run through the normal task discovery, training, validation,
+bundle freeze, and final test pipeline. This preview makes the candidate the
+first trial and labels it `experimental_c`. Later trials use the ordinary school
+planner and fallback rules. Only validation scores decide the final bundle.
+
+From this checkout, with the sibling published project `../superagent-team-v2`:
+
+```bash
+bash run-preview.sh leaf ../task/in_vehicle_coupon_recommendation
+bash run-preview.sh edits ../task/Released_Task2-Headlines_CTR
+```
+
+Append `--max-trials 4` to either command for a shorter run. That count includes
+the first fixed experimental trial. With `--max-trials 1`, only the experimental
+candidate is compared and no school planning call is needed in rules-based
+discovery. To check the planner continuation as well, use at least two trials.
+
+The wrapper reuses the original project's key, school task ledger, installed
+Python environment, and development embedding cache. Sessions, predictions,
+and bundles are written in this preview checkout. It uses cache-only Qwen:
+no new weights are downloaded, but official test images or text still have
+to be transformed after the winner is frozen. A frozen text encoder winner
+must encode official test text afresh.
+
+- `leaf`: bounded binary all-categorical native table. Fixed XGBoost with a
+  30% probability contribution from the 32 closest training leaf signatures
+  (plus distance ties), smoothed toward the training class prior.
+- `edits`: documented binary preference over exactly two text fields. Signed
+  word and character TF-IDF, a signed Qwen difference and a separate bounded
+  signed edit block. Uses fit-only vocabularies with a no-intercept classifier.
+
+Actual C-worker validation reproduced 76.85% for leaf retrieval on Vehicle
+and 71.91% for paired edits on Headlines. These do not promise a higher test
+score. The preview's normal `run-task.sh` path still omits these candidates
+unless explicitly opted in.
