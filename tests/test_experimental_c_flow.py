@@ -10,15 +10,17 @@ from agent_a.upstream.llm_planner import _system_message
 from agent_a.upstream.planner import Planner
 from evaluation_d.school_gateway import SchoolGateway
 from executor_c.model_registry import (
-    EDIT_LEXICAL, LEAF_MODEL_ID, PAIRWISE_MODEL_ID, TEXT_ENCODER_ID, runtime_capabilities,
+    EDIT_LEXICAL, LEAF_MODEL_ID, MAX_LEAF_ONEHOT_WIDTH, PAIRWISE_MODEL_ID, TEXT_ENCODER_ID,
+    runtime_capabilities,
 )
 
 
-def _task(tmp_path, *, text):
+def _task(tmp_path, *, text, wide_categories=False):
     source = tmp_path / "task"
     source.mkdir()
     headers = ["body_a", "body_b"] if text else ["slot", "channel"]
-    for split, count in (("train", 40), ("val", 12), ("test", 10)):
+    train_rows = MAX_LEAF_ONEHOT_WIDTH if wide_categories else 40
+    for split, count in (("train", train_rows), ("val", 12), ("test", 10)):
         with (source / f"{split}.csv").open("w", newline="") as f:
             writer = csv.writer(f)
             writer.writerow([*headers, "target"])
@@ -29,7 +31,8 @@ def _task(tmp_path, *, text):
                     other = f"y ordinary announcement without additional context today {i}"
                     values = (good, other) if label else (other, good)
                 else:
-                    values = ("morning" if label else "night", ["web", "phone", "store"][i % 3])
+                    channel = f"channel_{i}" if wide_categories else ["web", "phone", "store"][i % 3]
+                    values = ("morning" if label else "night", channel)
                 writer.writerow([*values, label])
     description = "The target column is target. Report accuracy. "
     if text:
@@ -128,6 +131,26 @@ def test_auto_offers_leaf_without_forcing_first_trial_or_capping(tmp_path):
         performance=True, max_trials=None,
     ))
     assert summary["stop_reason"] == "test search finished"
+    assert summary["test_evaluation"]["status"] == "success"
+
+
+def test_wide_categorical_table_excludes_leaf_and_finishes(tmp_path):
+    pytest.importorskip("xgboost")
+    source = _task(tmp_path, text=False, wide_categories=True)
+
+    class Controller:
+        def decide(self, context):
+            assert LEAF_MODEL_ID not in context["capabilities"]["models"]
+            return {
+                "action": "run", "model": "logistic_regression", "params": {},
+                "reason": "bounded logistic baseline",
+            }
+
+    summary = main.read_json(main.run_project(
+        task_directory=source, output_root=tmp_path / "output", controller=Controller(),
+        performance=True, require_complete=True, max_trials=1,
+    ))
+    assert summary["status"] == "success", summary
     assert summary["test_evaluation"]["status"] == "success"
 
 

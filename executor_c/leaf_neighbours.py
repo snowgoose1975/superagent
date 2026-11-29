@@ -5,9 +5,7 @@ import numpy as np
 from sklearn.base import BaseEstimator, ClassifierMixin
 from sklearn.preprocessing import OneHotEncoder
 
-from executor_c.model_registry import MAX_LEAF_COLUMNS, MAX_LEAF_ROWS
-
-MAX_ONEHOT_WIDTH = 512
+from executor_c.model_registry import MAX_LEAF_COLUMNS, MAX_LEAF_ONEHOT_WIDTH, MAX_LEAF_ROWS
 
 
 class LeafNeighbourClassifier(ClassifierMixin, BaseEstimator):
@@ -23,8 +21,8 @@ class LeafNeighbourClassifier(ClassifierMixin, BaseEstimator):
         if (not 1 <= len(X) <= MAX_LEAF_ROWS or not 1 <= X.shape[1] <= MAX_LEAF_COLUMNS
                 or list(X.columns) != list(self.cat_features or ())):
             raise ValueError("leaf neighbours requires a bounded all-categorical native table")
-        if sum(X[c].nunique(dropna=False) for c in X.columns) > MAX_ONEHOT_WIDTH:
-            raise ValueError("leaf neighbour one-hot width exceeds 512")
+        if sum(X[c].nunique(dropna=False) for c in X.columns) > MAX_LEAF_ONEHOT_WIDTH:
+            raise ValueError(f"leaf neighbour one-hot width exceeds {MAX_LEAF_ONEHOT_WIDTH}")
         y = np.asarray(y)
         if y.shape != (len(X),) or not np.array_equal(np.unique(y), (0, 1)):
             raise ValueError("leaf neighbours requires encoded binary labels 0 and 1")

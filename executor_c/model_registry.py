@@ -20,6 +20,7 @@ HYBRID_LEXICAL = ("char_tfidf", EDIT_LEXICAL)
 NATIVE_TABLE_MODELS = ("catboost", LEAF_MODEL_ID)
 MAX_LEAF_ROWS = 12_000
 MAX_LEAF_COLUMNS = 32
+MAX_LEAF_ONEHOT_WIDTH = 512
 MAX_EDIT_ROWS = 20_000
 CNN_MODEL_ID = "cpu_image_cnn"
 CNN_IMAGE_TRANSFORM = "cnn_pixels"
@@ -718,6 +719,7 @@ def runtime_capabilities(
     experimental_c: str | None = None,
     all_categorical: bool = False,
     native_columns: int | None = None,
+    native_onehot_width: int | None = None,
 ) -> dict[str, Any]:
     result = capabilities()
     optional_modules = {"catboost": "catboost", "xgboost": "xgboost", LEAF_MODEL_ID: "xgboost"}
@@ -762,6 +764,7 @@ def runtime_capabilities(
             experimental_c in {"leaf", "auto"} and performance and native_table and all_categorical
             and n_classes == 2 and n_train is not None and 1 <= n_train <= MAX_LEAF_ROWS
             and native_columns is not None and 1 <= native_columns <= MAX_LEAF_COLUMNS
+            and native_onehot_width is not None and 1 <= native_onehot_width <= MAX_LEAF_ONEHOT_WIDTH
         ))
     }
     if not (experimental_c in {"edits", "auto"} and pairwise_text and performance

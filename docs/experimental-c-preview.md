@@ -6,7 +6,9 @@ make the selected candidate the first trial and label it `experimental_c`.
 Later trials use the ordinary school planner and fallback rules. Validation
 scores decide the final bundle.
 
-From this checkout, with the sibling published project `../superagent-team-v2`:
+Use `bash run-task.sh <task-directory>` from the project root for automatic
+selection. The following development commands use a preview checkout next to
+the sibling project `../superagent-team-v2`.
 
 ```bash
 bash run-preview.sh leaf ../task/in_vehicle_coupon_recommendation
@@ -25,7 +27,8 @@ no new weights are downloaded, but official test images or text still have
 to be transformed after the winner is frozen. A frozen text encoder winner
 must encode official test text afresh.
 
-- `leaf`: bounded binary all-categorical native table. Fixed XGBoost with a
+- `leaf`: bounded binary all-categorical native table with at most 512
+  one-hot columns from training. Fixed XGBoost with a
   30% probability contribution from the 32 closest training leaf signatures
   (plus distance ties), smoothed toward the training class prior.
 - `edits`: documented binary preference over exactly two text fields. Signed

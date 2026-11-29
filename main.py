@@ -33,7 +33,7 @@ from executor_c.contracts import ContractError, read_json, resolve_data_path, sh
 from executor_c.diagnostics import safe_history_view
 from executor_c.executor import execute
 from executor_c.model_registry import (
-    EDIT_LEXICAL, LEAF_MODEL_ID, NATIVE_TABLE_MODELS, PAIRWISE_MODEL_ID,
+    EDIT_LEXICAL, LEAF_MODEL_ID, MAX_LEAF_ONEHOT_WIDTH, NATIVE_TABLE_MODELS, PAIRWISE_MODEL_ID,
     default_pipeline, runtime_capabilities,
 )
 
@@ -873,6 +873,11 @@ def run_project(
             min_class_count=min(class_counts, default=0),
             experimental_c=experimental_c or "auto",
             native_columns=len(spec.get("feature_columns", ())),
+            native_onehot_width=sum(
+                column["unique_count"] + (column["missing_count"] > 0)
+                for column in training_profile.get("column_statistics", ())
+                if column["kind"] == "categorical"
+            ),
             all_categorical=bool(spec.get("feature_types")) and all(
                 kind == "categorical" for kind in spec["feature_types"].values()
             ),
@@ -886,7 +891,10 @@ def run_project(
         experimental_seed = None
         if experimental_c == "leaf":
             if LEAF_MODEL_ID not in catalogue["models"]:
-                raise ValueError("The leaf candidate requires a small binary categorical native table and XGBoost")
+                raise ValueError(
+                    "The leaf candidate requires XGBoost and a small binary categorical native table "
+                    f"with at most {MAX_LEAF_ONEHOT_WIDTH} encoded columns"
+                )
             experimental_seed = {
                 "action": "run", "model": LEAF_MODEL_ID, "params": {},
                 "reason": "Compare bounded tree-leaf retrieval with the search portfolio",
