@@ -228,8 +228,11 @@ def freeze_best(
     partial: bool = False,
     destination: Path | None = None,
     members: list[dict[str, Any]] | None = None,
+    refit_dir: Path | None = None,
 ) -> Path:
     """Freeze the selected fitted model and publish bundle.json last."""
+    if refit_dir is not None and (partial or members):
+        raise ValueError("A refit requires a single final winner")
     run_dir = (output_root / "runs" / best["result_relpath"]).parent
     worker = read_json(run_dir / "worker_metadata.json")
     manifest = read_json(prepared["data_manifest_path"])
@@ -243,11 +246,13 @@ def freeze_best(
     frozen = destination or output_root / "submission" / spec["task_id"] / final_id
     frozen.mkdir(parents=True, exist_ok=False)
     sources = {
-        "model.joblib": run_dir / "model.joblib",
+        "model.joblib": (refit_dir or run_dir) / "model.joblib",
         "label_mapping.json": Path(prepared["label_mapping_path"]),
         "plan.json": run_dir / "plan.json",
         "environment.json": run_dir / "environment.json",
     }
+    if refit_dir is not None:
+        sources["refit.json"] = refit_dir / "refit.json"
     input_rules = Path(spec["source_root"]) / "reader_rules.json"
     if input_rules.is_file():
         sources["reader_rules.json"] = input_rules
@@ -276,7 +281,10 @@ def freeze_best(
         },
         "classes": manifest["classes"],
         "hashes": hashes,
-        "training_policy": {"fit_partition": "train", "refit_on_validation": False},
+        "training_policy": {
+            "fit_partition": "train+validation" if refit_dir is not None else "train",
+            "refit_on_validation": refit_dir is not None,
+        },
     }
     if is_v1:
         bundle.update(
@@ -317,6 +325,11 @@ def freeze_best(
                 encoder_marker = frozen / "encoder.json"
                 _copy_exclusive(member_path.parent / "encoder.json", encoder_marker)
                 bundle["hashes"]["encoder.json"] = sha256_file(encoder_marker)
+    if refit_dir is not None:
+        from executor_c.frozen_policy import validate_frozen_training_policy
+
+        bundle["selection"]["scored_fit_partition"] = "train"
+        validate_frozen_training_policy(bundle, frozen)
     write_json(frozen / "bundle.json", bundle)
     return frozen / "bundle.json"
 
@@ -509,6 +522,7 @@ def run_project(
     task_documents: list[str] | None = None,
     experimental_c: str | None = None,
     resource_root: Path | None = None,
+    refit_on_validation: bool = False,
 ) -> Path:
     """Run discovery, validation search, freezing, and independent test evaluation."""
     if pretrained not in ENCODER_MODES:
@@ -1332,7 +1346,7 @@ def run_project(
         best = _best_scored_trial(history, spec["primary_metric"])
         if best is not None:
             stage = "freeze"
-            ensemble = None
+            members = None
             if performance and evaluator is None:
                 from evaluation_d.ensemble import compare_ensembles
 
@@ -1343,15 +1357,49 @@ def run_project(
                 summary["ensemble_comparisons"] = comparisons
                 if ensemble:
                     members, score = ensemble
-                    with_score = {**best, "evaluation": score}
-                    bundle = freeze_best(
-                        spec, prepared, with_score, root, session_id, members=members,
-                    )
-                    best = with_score
+                    best = {**best, "evaluation": score}
                     summary["ensemble_members"] = [member["experiment_id"] for member in members]
                     print(f"[Ensemble] validation {score['metric']} = {score['value']:.6f}", flush=True)
-            if ensemble is None:
-                bundle = freeze_best(spec, prepared, best, root, session_id)
+            refit_dir = None
+            if refit_on_validation:
+                stage = "final_refit"
+                if members:
+                    refit = {"status": "skipped", "reason": "The selected solution is an ensemble"}
+                elif best["plan"]["model"] != LEAF_MODEL_ID:
+                    refit = {"status": "skipped", "reason": "The selected model has no final refit implementation"}
+                else:
+                    from executor_c.final_refit import RECOVERABLE_REFIT_ERRORS, refit_leaf
+
+                    log_event(
+                        "final_refit_started", stage=stage, status="started",
+                        details={"experiment_id": best["experiment_id"]},
+                    )
+                    print("[Final refit] Fitting the selected recipe on train and validation.", flush=True)
+                    refit_output = session_dir / "final_refit"
+                    try:
+                        refit = refit_leaf(prepared, best["plan"], refit_output)
+                    except ContractError as exc:
+                        if exc.code not in RECOVERABLE_REFIT_ERRORS:
+                            raise
+                        refit = {"status": "failed", "error": {"code": exc.code, "message": str(exc)}}
+                    if refit["status"] == "applied":
+                        refit_dir = refit_output
+                summary["final_refit"] = refit
+                if refit["status"] == "failed":
+                    print(f"[Final refit] {refit['error']['message']} Freezing the train-only winner.", flush=True)
+                    log_event("final_refit_failed", stage=stage, status="failed",
+                              details={"error_code": refit["error"]["code"], "fallback": "train"})
+                elif refit_dir is None:
+                    print(f"[Final refit] Skipped. {refit['reason']}", flush=True)
+                    log_event("final_refit_skipped", stage=stage, status="skipped",
+                              details={"reason": refit["reason"]})
+                else:
+                    counts = {key: refit[key] for key in ("n_train", "n_validation", "n_fit")}
+                    log_event("final_refit_completed", stage=stage, status="completed", details=counts)
+                    print(f"[Final refit] Fitted {refit['n_fit']} rows "
+                          f"({refit['n_train']} train + {refit['n_validation']} validation).", flush=True)
+            stage = "freeze"
+            bundle = freeze_best(spec, prepared, best, root, session_id, members=members, refit_dir=refit_dir)
             log_event(
                 "bundle_frozen",
                 stage="freeze",
@@ -1378,10 +1426,12 @@ def run_project(
                 bundle_path=bundle.relative_to(root).as_posix(),
                 final_id=bundle.parent.name,
             )
+            if refit_dir is not None:
+                summary["best_validation_metric"]["scored_fit_partition"] = "train"
             print(f"[Final plan] {best['experiment_id']}", flush=True)
+            pre_refit = " (before refit)" if refit_dir is not None else ""
             print(
-                f"[Validation] {spec['primary_metric']['name']} = "
-                f"{best['evaluation']['value']:.6f}",
+                f"[Validation] {spec['primary_metric']['name']} = {best['evaluation']['value']:.6f}{pre_refit}",
                 flush=True,
             )
             validation_gain = (
@@ -1504,6 +1554,8 @@ def run_project(
                 "stage": stage,
                 "message": str(exc),
             }
+            if stage == "final_refit":
+                summary["final_refit"] = {"status": "failed", "error": summary["error"]}
             log_event(
                 "stage_failed",
                 stage=summary["error"]["stage"],
@@ -1632,6 +1684,10 @@ def main(argv: list[str] | None = None) -> int:
     task_input.add_argument("--task", type=Path, help="Discover the task directory and evaluate the frozen model")
     task_input.add_argument("--config", type=Path, help="Use a manual TaskSpec for development")
     run_parser.add_argument("--output-root", type=Path)
+    run_parser.add_argument(
+        "--refit-on-validation", action=argparse.BooleanOptionalAction, default=False,
+        help="Refit a supported validation winner on train and validation before final test",
+    )
     run_parser.add_argument("--resource-root", type=Path,
                             help="Reuse an existing project's credentials, task ledgers, and development cache")
     run_parser.add_argument("--experimental-c", choices=("leaf", "edits"),
@@ -1808,6 +1864,7 @@ def main(argv: list[str] | None = None) -> int:
             max_trials=args.max_trials if args.max_trials is not None else (None if automatic and args.performance else 20),
             performance=args.performance,
             require_complete=args.require_complete,
+            refit_on_validation=args.refit_on_validation,
             pretrained=args.pretrained or ("download" if automatic else "disabled"),
             encoder_no_time_limit=args.encoder_no_time_limit,
             b_analysis=args.b_analysis,

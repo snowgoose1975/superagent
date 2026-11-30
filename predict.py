@@ -19,6 +19,7 @@ from data_b.modality_readers import (
 )
 from data_b.raw_reader import load_feature_frame
 from executor_c.contracts import read_json, resolve_data_path, sha256_file
+from executor_c.frozen_policy import validate_frozen_training_policy
 from executor_c.model_registry import normalize_pipeline
 
 
@@ -35,11 +36,9 @@ def predict_bundle(
     """Apply the frozen transformer and classifier to new data and emit class IDs and probabilities."""
     path = Path(bundle_path).resolve()
     bundle = read_json(path)
-    if (
-        bundle.get("schema_version") not in {"1.0", "2.0"}
-        or bundle.get("training_policy", {}).get("refit_on_validation") is not False
-    ):
-        raise ValueError("Unsupported frozen bundle schema or training policy")
+    if bundle.get("schema_version") not in {"1.0", "2.0"}:
+        raise ValueError("Unsupported frozen bundle schema")
+    validate_frozen_training_policy(bundle, path.parent)
     for name, expected in bundle["hashes"].items():
         artifact = resolve_data_path(path.parent, name)
         if sha256_file(artifact) != expected:

@@ -14,6 +14,7 @@ from data_b.raw_reader import typed_category_token
 from data_b.sample_index import load_sample_index
 from evaluation_d.metric_contracts import score_predictions, validate_metric_spec
 from executor_c.contracts import read_json, resolve_data_path, sha256_file, write_json
+from executor_c.frozen_policy import REFIT_METADATA_NAME, validate_frozen_training_policy
 from predict import predict_bundle
 
 _TEST_CONFIG_FIELDS = {
@@ -165,9 +166,9 @@ def evaluate_frozen_bundle(
             or not isinstance(bundle.get("final_id"), str)
             or not bundle["final_id"].startswith("final_")
             or bundle.get("selection", {}).get("partition") != "validation"
-            or bundle.get("training_policy", {}).get("refit_on_validation") is not False
         ):
             raise ValueError("Test evaluation requires a final bundle frozen after validation selection")
+        training_policy = validate_frozen_training_policy(bundle, bundle_file.parent)
         classes = bundle.get("classes")
         class_ids = [item.get("id") if isinstance(item, dict) else None for item in classes]
         if class_ids != list(range(len(class_ids))) or len(class_ids) < 2:
@@ -259,6 +260,9 @@ def evaluate_frozen_bundle(
         }
         if source_inputs is not None:
             report["artifacts"]["source_inputs"] = source_inputs
+        if training_policy["refit_on_validation"]:
+            report["training_policy"] = training_policy
+            report["artifacts"]["refit_sha256"] = bundle["hashes"][REFIT_METADATA_NAME]
         if labels_path is None:
             submission = _write_submission(destination, config, source_inputs, y_pred, label_values)
             report["artifacts"]["submission_path"] = submission.name

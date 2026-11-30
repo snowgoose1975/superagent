@@ -14,7 +14,7 @@
 - Keep original task files read-only. Model and rule selection must be independent of specific task names.
 - B may reuse an immutable complete prepared version when source and artifact checksums match. Preserve incomplete versions as evidence and reject attempts to overwrite them.
 - Use unique IDs for sessions, experiments, and frozen bundles. Preserve historical artifacts. Every experiment artifact belongs to its owning run and data version.
-- Fit transforms and classifiers on training rows. B exports validation labels for D. A and C can access the validation scores or features defined by their interfaces.
+- Fit search transforms and classifiers on training rows. B exports validation labels for D. A and C can access the validation scores or features defined by their interfaces. Final refit may use both development partitions after locking the validation winner when enabled by the launcher or CLI.
 - Select models by validation metrics. Keep test paths and contents out of the planner and search artifacts. Discover test paths without opening the test data. Materialize and score test only after the validation winner has been frozen.
 - Default finalization freezes the trained model and its transformers. Preserve the fit partition and class mappings in the bundle.
 

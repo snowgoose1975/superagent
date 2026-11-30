@@ -39,6 +39,24 @@ def _resolve_manifest_file(manifest_path: Path, relative: Any) -> Path:
     return resolve_data_path(manifest_path.parent, relative)
 
 
+def read_validation_labels(labels_path: Path, class_ids: list[int]) -> dict[str, int]:
+    """Read D's label artifact using its canonical class and sample ID contract."""
+    labels: dict[str, int] = {}
+    for line_number, (sample_id, label_text) in enumerate(
+        _read_csv(labels_path, ["sample_id", "y_true"]), start=2
+    ):
+        if not sample_id.strip() or sample_id in labels:
+            raise ValueError(f"Label file line {line_number} contains an empty or duplicate sample_id.")
+        try:
+            label = int(label_text)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"Label file line {line_number} must have integer y_true.") from exc
+        if str(label) != label_text or label not in class_ids:
+            raise ValueError(f"Label file line {line_number} has an invalid class ID in y_true.")
+        labels[sample_id] = label
+    return labels
+
+
 def evaluate(
     result_path: Path,
     evaluation_manifest_path: Path,
@@ -106,20 +124,8 @@ def _score_validation(result, predictions, evaluation_manifest_path, output_path
     labels_path = _resolve_manifest_file(
         evaluation_manifest_path, evaluation_manifest["labels_path"]
     )
-    label_rows = _read_csv(labels_path, ["sample_id", "y_true"])
-    labels: dict[str, int] = {}
     class_ids = result["class_ids"]
-    for line_number, row in enumerate(label_rows, start=2):
-        sample_id, label_text = row
-        if not sample_id.strip() or sample_id in labels:
-            raise ValueError(f"Label file line {line_number} contains an empty or duplicate sample_id.")
-        try:
-            label = int(label_text)
-        except (TypeError, ValueError, OverflowError) as exc:
-            raise ValueError(f"Label file line {line_number} must have integer y_true.") from exc
-        if str(label) != label_text or label not in class_ids:
-            raise ValueError(f"Label file line {line_number} has an invalid class ID in y_true.")
-        labels[sample_id] = label
+    labels = read_validation_labels(labels_path, class_ids)
 
     prediction_ids = [row["sample_id"] for row in predictions]
     if len(prediction_ids) != len(set(prediction_ids)):

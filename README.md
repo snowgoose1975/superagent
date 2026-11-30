@@ -73,3 +73,8 @@ Bundles with frozen B reader rules also support standalone `predict.py --raw-inp
 The evaluation module keeps validation labels outside planning and training. Test features and labels stay outside search and are read after the final bundle is frozen. Session reports distinguish actual school requests from mock or offline runs. Validation measurements use the supplied partitions and are development evidence. [Interfaces](docs/interfaces.md) · [Reading order](docs/reading-order.md) · [Validation](docs/VALIDATION.md)
 
 The final evaluation scores every row of a labeled test partition. A supported feature-only test partition produces predictions with original sample IDs when provided, and no metric. If input filtering would remove official test rows, the test stage fails and the frozen bundle remains available. [Test coverage and outputs](docs/b-readers-and-conversion.md#test-coverage-and-outputs)
+
+The launcher refits a supported single leaf-neighbour winner once on both
+development partitions before freezing. The test report and bundle record the
+fit policy. Pass `--no-refit-on-validation` for a train-only fit.
+[Final refit](docs/final-test.md#final-validation-refit)

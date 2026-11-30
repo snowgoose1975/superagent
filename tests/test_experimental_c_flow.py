@@ -2,20 +2,25 @@
 import csv
 import json
 import os
+import subprocess
+import sys
+from pathlib import Path
 
+import joblib
 import pytest
 
 import main
 from agent_a.upstream.llm_planner import _system_message
 from agent_a.upstream.planner import Planner
 from evaluation_d.school_gateway import SchoolGateway
+from executor_c.contracts import sha256_file
 from executor_c.model_registry import (
     EDIT_LEXICAL, LEAF_MODEL_ID, MAX_LEAF_ONEHOT_WIDTH, PAIRWISE_MODEL_ID, TEXT_ENCODER_ID,
     runtime_capabilities,
 )
 
 
-def _task(tmp_path, *, text, wide_categories=False):
+def _task(tmp_path, *, text, wide_categories=False, validation_category=False):
     source = tmp_path / "task"
     source.mkdir()
     headers = ["body_a", "body_b"] if text else ["slot", "channel"]
@@ -32,6 +37,8 @@ def _task(tmp_path, *, text, wide_categories=False):
                     values = (good, other) if label else (other, good)
                 else:
                     channel = f"channel_{i}" if wide_categories else ["web", "phone", "store"][i % 3]
+                    if validation_category and split == "val":
+                        channel = "validation-only-channel"
                     values = ("morning" if label else "night", channel)
                 writer.writerow([*values, label])
     description = "The target column is target. Report accuracy. "
@@ -57,15 +64,38 @@ def _gateway(tmp_path, calls):
     return SchoolGateway(config, "synthetic", tmp_path, transport=transport, max_calls=1)
 
 
-def test_leaf_seed_then_school_and_final_test(tmp_path):
+@pytest.mark.parametrize("refit_on_validation", [False, True])
+def test_leaf_seed_then_school_and_final_test(tmp_path, monkeypatch, refit_on_validation):
     pytest.importorskip("xgboost")
-    source = _task(tmp_path, text=False)
+    source = _task(tmp_path, text=False, validation_category=True)
     root = tmp_path / "runs"
     calls = []
+    events = []
+    original_open = Path.open
+    original_freeze = main.freeze_best
+    test_file = (source / "test.csv").resolve()
+
+    def freeze(*args, **kwargs):
+        bundle_file = original_freeze(*args, **kwargs)
+        assert bundle_file.is_file()
+        if refit_on_validation:
+            manifest = main.read_json(bundle_file)
+            assert manifest["hashes"]["refit.json"] == sha256_file(bundle_file.parent / "refit.json")
+        events.append("frozen")
+        return bundle_file
+
+    def audit_open(path, *args, **kwargs):
+        if path.resolve() == test_file:
+            assert "frozen" in events
+            events.append("test_read")
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(main, "freeze_best", freeze)
+    monkeypatch.setattr(Path, "open", audit_open)
     summary = main.read_json(main.run_project(
         task_directory=source, output_root=root, planner_mode="school",
         gateway=_gateway(tmp_path / "gateway", calls), experimental_c="leaf",
-        performance=True, max_trials=2,
+        performance=True, max_trials=2, refit_on_validation=refit_on_validation,
     ))
     assert summary["status"] == "success", summary
     assert calls == [1]
@@ -74,9 +104,87 @@ def test_leaf_seed_then_school_and_final_test(tmp_path):
     assert history[0]["decision_source"] == "experimental_c"
     assert history[0]["status"] == "success"
     assert history[1]["decision_source"] == "llm"
-    bundle = main.read_json(root / summary["bundle_path"])
+    assert summary["best_experiment_id"] == history[0]["experiment_id"]
+    assert summary["best_validation_accuracy"] == history[0]["evaluation"]["value"]
+    bundle_path = root / summary["bundle_path"]
+    bundle = main.read_json(bundle_path)
     assert bundle["input_representation"] == "native_table"
+    assert bundle["selection"]["partition"] == "validation"
+    assert bundle["selection"]["value"] == history[0]["evaluation"]["value"]
+    assert main.read_json(bundle_path.parent / "plan.json") == history[0]["plan"]
+    assert bundle["training_policy"] == {
+        "fit_partition": "train+validation" if refit_on_validation else "train",
+        "refit_on_validation": refit_on_validation,
+    }
+    trial_dir = (root / "runs" / history[0]["result_relpath"]).parent
+    trial_model_path = trial_dir / "model.joblib"
+    final_model_path = bundle_path.parent / bundle["artifacts"]["model_path"]
+    trial_model = joblib.load(trial_model_path)
+    final_model = joblib.load(final_model_path)
+    assert len(trial_model.labels_) == 40
+    assert len(final_model.labels_) == (52 if refit_on_validation else 40)
+    trial_categories = trial_model.encoder_.categories_[1]
+    final_categories = final_model.encoder_.categories_[1]
+    assert not any("validation-only-channel" in value for value in trial_categories)
+    assert any("validation-only-channel" in value for value in final_categories) is refit_on_validation
+    if refit_on_validation:
+        assert summary["final_refit"]["status"] == "applied"
+        assert summary["final_refit"]["n_fit"] == 52
+    else:
+        assert "refit.json" not in bundle["hashes"]
+        assert sha256_file(final_model_path) == sha256_file(trial_model_path)
+    assert events[0] == "frozen"
+    assert "test_read" in events
     assert summary["test_evaluation"]["status"] == "success"
+    if refit_on_validation:
+        session_dir = (root / summary["history_path"]).parent
+        independent_predictions = tmp_path / "independent_predictions.csv"
+        subprocess.run(
+            [
+                sys.executable, str(main.PROJECT_ROOT / "predict.py"),
+                "--bundle", str(bundle_path),
+                "--features", str(session_dir / "test_input" / "X_test.npy"),
+                "--output", str(independent_predictions), "--id-prefix", "test",
+            ],
+            check=True, capture_output=True, text=True,
+        )
+        recorded_predictions = root / summary["test_evaluation"]["predictions_path"]
+        assert independent_predictions.read_bytes() == recorded_predictions.read_bytes()
+
+
+@pytest.mark.parametrize("code,recoverable", [("FINAL_REFIT_TIMEOUT", True), ("FINAL_REFIT_FAILED", False)])
+def test_refit_failure_policy(tmp_path, monkeypatch, code, recoverable):
+    from executor_c import final_refit
+    from executor_c.contracts import ContractError
+
+    pytest.importorskip("xgboost")
+    source = _task(tmp_path, text=False)
+    root = tmp_path / "output"
+
+    def failed_refit(*args):
+        raise ContractError(code, "Synthetic refit failure")
+
+    def unexpected_test(*args, **kwargs):
+        pytest.fail("The test split cannot be evaluated after a refit failure")
+
+    monkeypatch.setattr(final_refit, "refit_leaf", failed_refit)
+    if not recoverable:
+        monkeypatch.setattr(main, "evaluate_frozen_bundle", unexpected_test)
+    summary = main.read_json(main.run_project(
+        task_directory=source, output_root=root, performance=True, max_trials=1,
+        experimental_c="leaf", refit_on_validation=True,
+    ))
+    assert summary["final_refit"]["status"] == "failed"
+    assert summary["final_refit"]["error"]["code"] == code
+    if recoverable:
+        assert summary["status"] == "success"
+        assert summary["test_evaluation"]["status"] == "success"
+        bundle = main.read_json(root / summary["bundle_path"])
+    else:
+        assert summary["status"] == "failed"
+        assert summary["error"]["stage"] == "final_refit"
+        bundle = main.read_json(root / summary["partial_bundle_path"])
+    assert bundle["training_policy"] == {"fit_partition": "train", "refit_on_validation": False}
 
 
 def test_edits_seed_freezes_and_predicts_in_child(tmp_path, monkeypatch):
@@ -113,7 +221,8 @@ e.LocalTextEncoder._encode = encode
     assert any(root.glob("runs/**/edit_contrast.snapshot.py"))
 
 
-def test_auto_offers_leaf_without_forcing_first_trial_or_capping(tmp_path):
+@pytest.mark.parametrize("refit_on_validation", [False, True])
+def test_auto_offers_leaf_without_forcing_first_trial_or_capping(tmp_path, refit_on_validation):
     source = _task(tmp_path, text=False)
     root = tmp_path / "output"
 
@@ -128,9 +237,15 @@ def test_auto_offers_leaf_without_forcing_first_trial_or_capping(tmp_path):
     pytest.importorskip("xgboost")
     summary = main.read_json(main.run_project(
         task_directory=source, output_root=root, controller=Controller(),
-        performance=True, max_trials=None,
+        performance=True, max_trials=None, refit_on_validation=refit_on_validation,
     ))
     assert summary["stop_reason"] == "test search finished"
+    if refit_on_validation:
+        assert summary["final_refit"]["status"] == "skipped"
+        assert summary["final_refit"]["reason"]
+    bundle = main.read_json(root / summary["bundle_path"])
+    assert bundle["training_policy"] == {"fit_partition": "train", "refit_on_validation": False}
+    assert "refit.json" not in bundle["hashes"]
     assert summary["test_evaluation"]["status"] == "success"
 
 

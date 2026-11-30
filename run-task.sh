@@ -60,4 +60,5 @@ school_host="aigc-api.hkust-gz.edu.cn"
 proxy_bypass="${no_proxy:-${NO_PROXY:-}}"
 export no_proxy="${proxy_bypass:+$proxy_bypass,}$school_host"
 export NO_PROXY="$no_proxy"
-exec nice -n 10 "$env_dir/bin/python" -u main.py run --task "$task" --planner school --performance --require-complete "$@"
+exec nice -n 10 "$env_dir/bin/python" -u main.py run --task "$task" \
+    --planner school --performance --require-complete --refit-on-validation "$@"
