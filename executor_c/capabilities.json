@@ -1022,7 +1022,7 @@
           }
         },
         "weights_mb": 2889,
-        "device": "cpu",
+        "device": "cpu or cuda (automatic CPU fallback)",
         "quantization": "Q5_K_M"
       }
     },

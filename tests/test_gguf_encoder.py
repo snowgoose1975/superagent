@@ -22,6 +22,11 @@ from executor_c.model_registry import (
 )
 
 
+@pytest.fixture(autouse=True)
+def cpu_reference_backend(monkeypatch):
+    monkeypatch.setenv("SUPERAGENT_GGUF_DEVICE", "cpu")
+
+
 @pytest.mark.parametrize("name", [TEXT_ENCODER_ID, GGUF_ENCODER_ID])
 @pytest.mark.parametrize("lexical", ["none", "char_tfidf", "char_tfidf_edits"])
 def test_registered_encoder_preserves_name_and_supports_existing_features(name, lexical):

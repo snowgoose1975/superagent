@@ -1,5 +1,37 @@
 # SuperAgent validation records
 
+## December 1 portable entry and unified refit checks
+
+These are scoped local checks, not a claim that the entire historical suite
+passed and not new official released-task results.
+
+- The portable Windows entry created a fresh Python 3.12.13 environment,
+  installed 23 base/performance packages, and passed its import check. Project
+  temporary directories avoid an observed denial in the Windows system Temp.
+- A synthetic CSV task ran through `run_task.py`, B `auto`, training, final
+  train+validation refit, freezing and six-row final evaluation in that new
+  environment. It made no school requests. The shell and PowerShell wrappers
+  delegate to the same Python entry; no WSL run is claimed here.
+- Scoped general-refit/auto-layout checks passed 11 tests. Scoped entry/device
+  fallback checks passed 27 tests. Image/auto-layout checks passed 13 tests.
+  These groups overlap and must not be added as a total unique-test count.
+- All 29 school-gateway and task-budget checks passed after removing a Windows
+  lock-file read-before-lock race. Existing task ledgers were not modified.
+- GGUF installed the pinned official CUDA 13.0 wheel in a separate cache and
+  produced finite normalized 512-dimensional embeddings on RTX 5070 Laptop.
+  A 32-short-text diagnostic took 37.67 seconds on CPU versus 57.44 seconds on
+  CUDA including startup; minimum CPU/CUDA cosine similarity was 0.996923,
+  below the diagnostic's strict 0.999 matching target. Therefore neither a
+  speedup nor bit-identical embeddings is claimed. Runtime versions differ
+  (CPU 0.3.38, CUDA 0.3.37) and remain recorded separately.
+- The image CNN completed three epochs on CUDA Torch 2.11.0+cu128. Its NumPy-only
+  state loaded on CPU; maximum probability difference was 2.94e-6 on the probe.
+  Missing image-runtime CUDA-install failure/CPU fallback was tested with an
+  injected installer; a new multi-gigabyte CUDA Torch download was not needed.
+- No source archive was generated. Pretrained weights, caches and credentials
+  remain outside source delivery. Prior running experiments retain their own
+  immutable source snapshots.
+
 These are dated measurements for specific builds and partitions. Automated school checks use synthetic replies. Candidate selection uses validation results. Frozen test results are recorded after selection.
 
 ## Early integration

@@ -51,6 +51,9 @@ def _limit_cnn_worker_memory() -> None:
     """
     if not sys.platform.startswith("linux"):
         return
+    from executor_c.image_runtime import has_cuda_runtime
+    if has_cuda_runtime():
+        return
     try:
         import resource
     except ImportError:
@@ -206,16 +209,15 @@ def run(plan_path: Path, manifest_path: Path, run_dir: Path) -> None:
         if plan["model"] == CNN_MODEL_ID:
             # Defense in depth for direct worker invocation: the optional
             # runtime and task bounds are checked before prepared data is read.
-            if not cpu_torch_available():
-                raise ContractError(
-                    "UNSUPPORTED_MODEL", "The optional CPU Torch runtime is not available",
-                )
             early_manifest = validate_manifest(manifest_path, plan)
             if not cnn_manifest_supported(early_manifest):
                 raise ContractError(
                     "DATA_INVALID",
                     "The image task is outside the cpu_image_cnn shape, row, element, or class limits",
                 )
+            if not cpu_torch_available():
+                from executor_c.image_runtime import ensure_torch
+                ensure_torch()
             # Apply the Linux address-space cap before prepared pixels are mapped.
             _limit_cnn_worker_memory()
         data = load_prepared_data(manifest_path, plan)

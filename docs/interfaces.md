@@ -22,7 +22,7 @@ Opt-in B analysis adds declarative layout and preprocessing proposals through th
 Table data use schema 1.0, with B's fitted feature conversion and an optional native categorical path for CatBoost. Schema 2.0 carries a typed text or image representation and a registered C pipeline. Every worker validates shapes, types, row alignment, and artifacts. C receives validation features and sample IDs. D receives validation labels separately. The task metrics are accuracy, macro F1, and log loss, with declared optimization directions.
 
 After validation selection, the optional final refit worker receives the
-locked leaf-neighbour plan and checksum-verified development partitions.
+locked registered plan (or each selected ensemble member) and checksum-verified development partitions.
 It aligns validation labels by sample ID, records the combined fit in
 `refit.json`, and supplies the fitted model for freeze. The validation score
 continues to reference the original selection trial.
@@ -30,6 +30,7 @@ continues to reference the original selection trial.
 ## Main entry points
 
 ```text
+run_task.py <directory> [--planner offline|school] [--b-analysis auto|llm|rules]
 main.py run --task <directory> [--planner offline|school]
 main.py run --config <task-spec.json> [--test-config <test-config.json>]
 main.py evaluate-test --bundle <bundle.json> --test-config <test-config.json>

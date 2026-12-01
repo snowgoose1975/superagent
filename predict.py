@@ -139,6 +139,13 @@ def predict_bundle(
                     raise ValueError("The frozen encoder manifest does not match the installed implementation")
                 prepare_weights(pretrained, name=pipeline["text_encoder"]["name"])
                 encoder = create_text_encoder(pipeline["text_encoder"]["name"])
+                from executor_c.model_registry import GGUF_ENCODER_ID
+                if (pipeline["text_encoder"]["name"] == GGUF_ENCODER_ID
+                        and descriptor.get("device") == "cpu"
+                        and os.environ.get("SUPERAGENT_GGUF_DEVICE", "auto") == "auto"):
+                    from executor_c.gguf_encoder import gguf_versions
+                    encoder.device = "cpu"
+                    encoder.versions = gguf_versions()
                 vectors, stats = encoder.transform(
                     X, modality["text_columns"], pipeline["text_encoder"]["params"]["field_mode"]
                 )

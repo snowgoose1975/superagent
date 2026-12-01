@@ -281,7 +281,8 @@ MODELS: dict[str, Model] = {
 
 def cpu_torch_available() -> bool:
     """Discover the optional CPU Torch runtime without importing it."""
-    return find_spec("torch") is not None
+    from executor_c.image_runtime import available
+    return available()
 
 
 def cnn_image_shape_supported(image_shape: Any) -> bool:
@@ -464,7 +465,7 @@ def capabilities() -> dict[str, Any]:
                         "lexical": {"type": "enum", "choices": ["none", *HYBRID_LEXICAL]},
                     },
                     "weights_mb": 2889,
-                    "device": "cpu",
+                    "device": "cpu or cuda (automatic CPU fallback)",
                     "quantization": "Q5_K_M",
                 },
             },
@@ -733,6 +734,7 @@ def runtime_capabilities(
     all_categorical: bool = False,
     native_columns: int | None = None,
     native_onehot_width: int | None = None,
+    allow_cnn_install: bool = False,
 ) -> dict[str, Any]:
     result = capabilities()
     optional_modules = {"catboost": "catboost", "xgboost": "xgboost", LEAF_MODEL_ID: "xgboost"}
@@ -745,7 +747,7 @@ def runtime_capabilities(
         and (n_validation is None or cnn_inference_supported(
             n_validation, image_shape, n_classes,
         ))
-        and cpu_torch_available()
+        and (cpu_torch_available() or allow_cnn_install)
     )
     if representation == "image_tensor" and image_shape:
         height, width = image_shape[:2]

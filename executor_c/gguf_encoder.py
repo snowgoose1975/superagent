@@ -1,4 +1,4 @@
-"""Pinned official Qwen 4B GGUF resource and CPU embedding adapter."""
+"""Pinned official Qwen 4B GGUF adapter with optional isolated CUDA inference."""
 
 from __future__ import annotations
 
@@ -219,6 +219,8 @@ def prepare_gguf_weights(mode: str, *, timeout: float, name: str = GGUF_ENCODER_
     installed = _prepare_runtime(timeout) if mode == "download" else False
     if not _runtime_ready():
         raise EncoderError("ENCODER_DEPENDENCIES", "The pinned GGUF CPU runtime is missing")
+    from executor_c.llama_cuda import prepare as prepare_cuda
+    cuda_runtime = prepare_cuda(GGUF_ROOT, mode, max(0, timeout - (time.monotonic() - started)))
     from filelock import FileLock
 
     GGUF_ROOT.mkdir(parents=True, exist_ok=True)
@@ -233,17 +235,22 @@ def prepare_gguf_weights(mode: str, *, timeout: float, name: str = GGUF_ENCODER_
     return {
         "weight_cache_hit": cached, "runtime_installed": installed,
         "asset_bytes": WEIGHT_BYTES, "prepare_seconds": round(time.monotonic() - started, 3),
+        "cuda_runtime": cuda_runtime,
     }
 
 
 class GGUFTextEncoder(LocalTextEncoder):
-    """Reuse the development cache and partition records with a GGUF CPU backend."""
+    """Use a verified CUDA worker when available, retaining the CPU fallback."""
 
     def __init__(self, name: str = GGUF_ENCODER_ID) -> None:
         gguf_manifest(name)
         self.name = name
         self.device = "cpu"
         self.versions = gguf_versions()
+        from executor_c.llama_cuda import CUDA_VERSION, selected
+        if selected(GGUF_ROOT):
+            self.device = "cuda"
+            self.versions = {**self.versions, "llama-cpp-python": CUDA_VERSION, "gguf_backend": "cu130"}
         self.truncated_fields = 0
         self._model = None
 
@@ -260,6 +267,29 @@ class GGUFTextEncoder(LocalTextEncoder):
         )
 
     def _encode(self, texts: list[str]) -> np.ndarray:
+        if self.device == "cuda":
+            from executor_c.llama_cuda import encode
+            prepare_gguf_weights("cache-only", timeout=0)
+            vectors, truncated = encode(GGUF_ROOT, _weights_path(), texts)
+            self.truncated_fields += truncated
+            return vectors
+        return self._encode_local(texts)
+
+    def transform(self, *args, **kwargs):
+        try:
+            return super().transform(*args, **kwargs)
+        except EncoderError as exc:
+            if self.device != "cuda" or exc.code not in {"ENCODER_GPU_UNAVAILABLE", "ENCODER_OUTPUT_INVALID"}:
+                raise
+            self.device = "cpu"
+            self.versions = gguf_versions()
+            self._model = None
+            print("[C] GGUF GPU inference failed; retrying the partition on CPU.", flush=True)
+            # Retry before publishing a CUDA cache entry. CPU and CUDA caches
+            # retain distinct device and runtime identities.
+            return super().transform(*args, **kwargs)
+
+    def _encode_local(self, texts: list[str]) -> np.ndarray:
         self._load()
         from llama_cpp import llama_get_embeddings_seq
 
@@ -287,7 +317,7 @@ class GGUFTextEncoder(LocalTextEncoder):
                 raise EncoderError("ENCODER_OUTPUT_INVALID", "The 4B backend returned a zero vector")
             output.append(vector / norm)
             if time.monotonic() >= next_report:
-                print(f"[Encoder] Encoded {index + 1}/{len(texts)} texts (4B Q5_K_M CPU)", flush=True)
+                print(f"[Encoder] Encoded {index + 1}/{len(texts)} texts (4B Q5_K_M {self.device.upper()})", flush=True)
                 next_report = time.monotonic() + 20
         return np.asarray(output, dtype=np.float32).reshape(len(texts), DIMENSION)
 

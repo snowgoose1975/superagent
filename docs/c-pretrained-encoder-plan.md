@@ -7,7 +7,7 @@ Ordinary text runs offer exactly two registered encoders:
 | Encoder ID | Official resource | Backend | Download |
 | --- | --- | --- | --- |
 | `qwen3_embedding_0_6b` | Qwen3-Embedding-0.6B | PyTorch/Transformers, CPU or an available CUDA GPU | About 1.19 GB |
-| `qwen3_embedding_4b_q5_k_m` | Qwen3-Embedding-4B-GGUF Q5_K_M | CPU llama.cpp | About 2.89 GB |
+| `qwen3_embedding_4b_q5_k_m` | Qwen3-Embedding-4B-GGUF Q5_K_M | CPU or isolated CUDA llama.cpp | About 2.89 GB |
 
 GGUF is pinned to revision `f4602530db1d980e16da9d7d3a70294cf5c190be` and
 SHA-256 `9fd05563211c2d69d74abb8769fa92983a102d11575b2517a119b0037dff217c`.
@@ -16,6 +16,18 @@ uses `n_gpu_layers=0`, so it needs no CUDA, PyTorch, Transformers, quantization
 libraries, or local C++ compiler. The original 0.6B model and GPU selection remain.
 The other experimental embedding backends have been removed from supported code.
 Historical experiment artifacts and local model caches are preserved.
+
+The default device policy is `SUPERAGENT_GGUF_DEVICE=auto`. On supported NVIDIA
+hardware with available memory, selection prepares a separate official CUDA 13.0
+wheel (`llama-cpp-python==0.3.37`) and verifies its published SHA-256 and native
+GPU-offload support. The portable CPU wheel remains `0.3.38`. CUDA inference runs
+in a child process with full layer offload; installation, loading or native GPU
+failure retries the partition on CPU before publishing a cache entry. A CPU
+result is never stored under a CUDA cache identity. Set the device policy to
+`cpu` for CPU-only reproduction. Package versions and devices are recorded;
+different runtime/backend combinations need not produce bit-identical vectors.
+`cache-only` never installs the optional runtime. No driver installation or
+global Torch replacement occurs. [Official CUDA installation](https://github.com/abetlen/llama-cpp-python#installation-configuration)
 
 ## Autonomous preparation
 
@@ -70,8 +82,10 @@ truncation. Existing TF-IDF and paired-edit combinations remain available.
 }
 ```
 
-Vocabularies, transforms, and classifiers fit training data only. Validation
-selects the frozen solution. Test data is processed only after freezing.
+During search, vocabularies, transforms, and classifiers fit training data only.
+Validation selects the solution. Optional final refitting then fits the locked
+lexical/classifier recipe on train+validation without updating pretrained weights.
+Test data is processed only after freezing.
 `encoder.json` records the resource, versions, actual device, encoding times,
 and cache hits. Frozen prediction verifies the same descriptor and weights.
 

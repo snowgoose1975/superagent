@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 from evaluation_d.task_budget import COURSE_BUDGET_LIMIT_RMB, TaskBalanceExhausted, TaskBudgetError
 
 _MAX_RESPONSE_BYTES = 2 * 1024 * 1024
-_MAX_OUTPUT_TOKENS = 4096
+_MAX_OUTPUT_TOKENS = 16_384
 _DEFAULT_OUTPUT_TOKENS = 1024
 _DEFAULT_INPUT_LIMIT = 16_384
 _MAX_INPUT_BYTES = 131_072

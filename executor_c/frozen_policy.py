@@ -50,6 +50,10 @@ def validate_frozen_training_policy(bundle: dict[str, Any], directory: Path) -> 
         if isinstance(hashes, dict) and REFIT_METADATA_NAME in hashes:
             raise ValueError("Final refit provenance requires a train+validation training policy")
         return policy
+    if policy == REFIT_POLICY and isinstance(hashes, dict) and REFIT_METADATA_NAME in hashes:
+        metadata = read_json(_verified_artifact(directory, hashes, REFIT_METADATA_NAME, _MIB))
+        if metadata.get("refit_kind") == "registered":
+            return _validate_registered_refit(bundle, directory, metadata)
     if (
         not isinstance(policy, dict)
         or policy.get("refit_on_validation") is not True
@@ -109,3 +113,60 @@ def validate_frozen_training_policy(bundle: dict[str, Any], directory: Path) -> 
     _verified_artifact(directory, hashes, "label_mapping.json", _MIB)
     _verified_artifact(directory, hashes, "model.joblib", 1024 * _MIB)
     return policy
+
+
+def _validate_registered_refit(bundle, directory, metadata):
+    """Attest one common refit contract across data representations and ensembles."""
+    hashes = bundle["hashes"]
+    plan = validate_plan(read_json(_verified_artifact(directory, hashes, "plan.json", _MIB)))
+    if (bundle.get("schema_version") != plan["schema_version"]
+            or metadata.get("schema_version") != "1.0" or metadata.get("status") != "applied"
+            or metadata.get("selected_plan") != plan
+            or any(bundle.get(key) != plan[key] or metadata.get(key) != plan[key] for key in _REFIT_IDENTIFIERS)
+            or metadata.get("model") != plan["model"] or metadata.get("random_seed") != plan["random_seed"]
+            or metadata.get("model_sha256") != hashes.get("model.joblib")
+            or metadata.get("representation") != bundle.get("representation", "dense_numeric")):
+        raise ValueError("The registered final refit differs from its locked recipe")
+    counts = [metadata.get(key) for key in ("n_train", "n_validation", "n_fit")]
+    if any(type(n) is not int or n < 1 for n in counts) or counts[0] + counts[1] != counts[2]:
+        raise ValueError("Invalid registered refit row counts")
+    proofs = metadata.get("input_hashes")
+    if (not isinstance(proofs, dict)
+            or not {"data_manifest.json", "evaluation_manifest.json", "label_mapping.json", "validation_labels.csv"} <= proofs.keys()
+            or not all(_is_digest(value) for value in proofs.values())
+            or proofs["label_mapping.json"] != hashes.get("label_mapping.json")):
+        raise ValueError("Invalid registered refit input checksums")
+    artifacts = metadata.get("refitted_artifacts")
+    if not isinstance(artifacts, dict) or artifacts.get("model.joblib") != hashes.get("model.joblib"):
+        raise ValueError("Missing refitted model proof")
+    for name, digest in artifacts.items():
+        if name not in {"model.joblib", "preprocessor.joblib", "encoder.json"} or hashes.get(name) != digest:
+            raise ValueError("Refitted artifacts differ from frozen artifacts")
+        _verified_artifact(directory, hashes, name, 1024 * _MIB)
+    if plan["schema_version"] == "1.0" and bundle.get("input_representation") != "native_table":
+        if "preprocessor.joblib" not in artifacts:
+            raise ValueError("A dense table refit requires its refitted B preprocessor")
+    config = plan.get("pipeline", {}).get("text_encoder")
+    if config:
+        from executor_c.text_encoder import encoder_manifest
+        descriptor = read_json(_verified_artifact(directory, hashes, "encoder.json", _MIB))
+        if not (metadata.get("encoder_resource") == descriptor.get("resource") == encoder_manifest(config["name"])):
+            raise ValueError("The frozen encoder differs from the refit encoder")
+    elif metadata.get("encoder_resource") is not None:
+        raise ValueError("Unexpected refit encoder")
+    for relative in bundle.get("ensemble", []):
+        if not isinstance(relative, str) or "/" not in relative:
+            raise ValueError("Invalid refitted ensemble member")
+        member_path = _verified_artifact(directory, hashes, relative, _MIB)
+        member = read_json(member_path)
+        if member.get("ensemble") or member.get("classes") != bundle.get("classes"):
+            raise ValueError("Invalid refitted ensemble member classes")
+        if validate_frozen_training_policy(member, member_path.parent) != REFIT_POLICY:
+            raise ValueError("An ensemble cannot mix train-only and refitted members")
+        member_metadata = read_json(member_path.parent / REFIT_METADATA_NAME)
+        if [member_metadata.get(key) for key in ("n_train", "n_validation", "n_fit")] != counts:
+            raise ValueError("Ensemble members used different development partitions")
+        if member_metadata.get("input_hashes") != proofs:
+            raise ValueError("Ensemble members used different development inputs")
+    _verified_artifact(directory, hashes, "label_mapping.json", _MIB)
+    return REFIT_POLICY

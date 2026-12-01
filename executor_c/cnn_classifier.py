@@ -1,4 +1,4 @@
-"""Optional CPU image CNN with numpy-only persisted state.
+"""Optional image CNN with automatic device choice and NumPy-only state.
 
 The module deliberately imports NumPy only. Torch is imported inside ``fit``
 and ``predict_*`` so that importing the classifier, the model factory, the
@@ -39,24 +39,21 @@ WIDTHS = (24, 48, 80, 96)
 _PERSISTED_FIELDS = (
     "params", "modality", "seed", "input_shape_", "height_", "width_",
     "channels_", "value_range_", "state_version_", "classes_", "n_classes_",
-    "n_train_", "n_iter_", "torch_version_", "_weights",
+    "n_train_", "n_iter_", "torch_version_", "device_used_", "_weights",
 )
 
 
 def _cpu_torch() -> Any:
-    try:
-        import torch
-    except ImportError as exc:
-        raise RuntimeError("Install requirements-cpu-cnn.txt to use cpu_image_cnn") from exc
-    if torch.version.cuda is not None or getattr(torch.version, "hip", None) is not None:
-        raise RuntimeError("cpu_image_cnn requires the CPU-only PyTorch distribution")
-    return torch
+    from executor_c.image_runtime import ensure_torch
+    return ensure_torch()
 
 
 def _configure_threads(torch: Any) -> None:
     """Keep the optional CNN on at most two intra-op CPU threads."""
     available = os.cpu_count() or 1
     torch.set_num_threads(max(1, min(THREADS, available)))
+    torch.backends.cudnn.benchmark = False
+    torch.backends.cudnn.deterministic = True
 
 
 def _build_module(channels: int, n_classes: int) -> Any:
@@ -207,6 +204,22 @@ class CnnImageClassifier:
         return values
 
     def fit(self, X: Any, y: Any) -> "CnnImageClassifier":
+        from executor_c.image_runtime import device
+        torch = _cpu_torch()
+        chosen = device(torch)
+        try:
+            return self._fit_on_device(X, y, chosen)
+        except RuntimeError:
+            if chosen != "cuda":
+                raise
+            try:
+                torch.cuda.empty_cache()
+            except RuntimeError:
+                pass
+            print("[C] Image CNN GPU fit failed; restarting the locked recipe on CPU.", flush=True)
+            return self._fit_on_device(X, y, "cpu")
+
+    def _fit_on_device(self, X: Any, y: Any, chosen: str) -> "CnnImageClassifier":
         values = self._validate_matrix(X, training=True)
         labels = np.asarray(y)
         if labels.ndim != 1 or len(labels) != len(values) or labels.dtype.kind not in "iu":
@@ -232,12 +245,15 @@ class CnnImageClassifier:
 
         torch = _cpu_torch()
         self.torch_version_ = str(torch.__version__)
-        print(f"[C] cpu_image_cnn CPU runtime: PyTorch {self.torch_version_}", flush=True)
+        self.device_used_ = chosen
+        print(f"[C] cpu_image_cnn {chosen.upper()} runtime: PyTorch {self.torch_version_}", flush=True)
         _configure_threads(torch)
         torch.random.default_generator.manual_seed(self.seed)
+        if chosen == "cuda":
+            torch.cuda.manual_seed_all(self.seed)
         rng = np.random.default_rng(self.seed)
         module = _build_module(self.channels_, self.n_classes_)
-        module = module.to(memory_format=torch.channels_last)
+        module = module.to(device=chosen, memory_format=torch.channels_last)
         optimizer = torch.optim.AdamW(
             module.parameters(), lr=learning_rate, weight_decay=WEIGHT_DECAY,
         )
@@ -266,8 +282,8 @@ class CnnImageClassifier:
                     )
                     if shift_y or shift_x:
                         batch = _reflect_shift(batch, shift_y, shift_x)
-                tensor = _channels_last_tensor(batch, value_min, value_max)
-                batch_target = torch.from_numpy(target[index])
+                tensor = _channels_last_tensor(batch, value_min, value_max).to(chosen)
+                batch_target = torch.from_numpy(target[index]).to(chosen)
                 optimizer.zero_grad(set_to_none=True)
                 loss = criterion(module(tensor), batch_target)
                 if not torch.isfinite(loss):
@@ -314,17 +330,33 @@ class CnnImageClassifier:
         return module.to(memory_format=torch.channels_last)
 
     def predict_proba(self, X: Any) -> np.ndarray:
+        from executor_c.image_runtime import device
+        torch = _cpu_torch()
+        chosen = device(torch)
+        try:
+            return self._predict_on_device(X, chosen)
+        except RuntimeError:
+            if chosen != "cuda":
+                raise
+            try:
+                torch.cuda.empty_cache()
+            except RuntimeError:
+                pass
+            print("[C] Image CNN GPU inference failed; retrying on CPU.", flush=True)
+            return self._predict_on_device(X, "cpu")
+
+    def _predict_on_device(self, X: Any, chosen: str) -> np.ndarray:
         self._require_fitted()
         values = self._validate_matrix(X, training=False)
         torch = _cpu_torch()
         _configure_threads(torch)
-        module = self._rebuild_module()
+        module = self._rebuild_module().to(chosen)
         value_min, value_max = self.value_range_
         probabilities = np.empty((len(values), self.n_classes_), dtype=np.float64)
         with torch.inference_mode():
             for start in range(0, len(values), INFERENCE_BATCH_SIZE):
                 batch = values[start:start + INFERENCE_BATCH_SIZE]
-                tensor = _channels_last_tensor(batch, value_min, value_max)
+                tensor = _channels_last_tensor(batch, value_min, value_max).to(chosen)
                 logits = module(tensor)
                 chunk = torch.softmax(logits, dim=1).detach().cpu().numpy()
                 probabilities[start:start + len(batch)] = chunk

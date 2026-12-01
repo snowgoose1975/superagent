@@ -189,6 +189,8 @@ def _runtime_install_command(
 ) -> list[str]:
     """Use uv when available, otherwise bootstrap pip in a cache-local venv."""
     uv = shutil.which("uv.exe") or shutil.which("uv")
+    if uv and Path(uv).suffix.lower() in {".cmd", ".bat"}:
+        uv = None
     if uv:
         command = [uv, "--no-config", "pip", "install", "--python", sys.executable,
                    "--target", str(staging), "--index-strategy", "unsafe-best-match"]

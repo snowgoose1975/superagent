@@ -229,10 +229,15 @@ def freeze_best(
     destination: Path | None = None,
     members: list[dict[str, Any]] | None = None,
     refit_dir: Path | None = None,
+    refit_dirs: dict[str, Path] | None = None,
 ) -> Path:
     """Freeze the selected fitted model and publish bundle.json last."""
-    if refit_dir is not None and (partial or members):
-        raise ValueError("A refit requires a single final winner")
+    if refit_dir is not None and partial:
+        raise ValueError("A partial solution cannot use final refit")
+    if refit_dir is not None and members and any(
+        member["experiment_id"] not in (refit_dirs or {}) for member in members
+    ):
+        raise ValueError("Every frozen ensemble member must share the final refit policy")
     run_dir = (output_root / "runs" / best["result_relpath"]).parent
     worker = read_json(run_dir / "worker_metadata.json")
     manifest = read_json(prepared["data_manifest_path"])
@@ -257,9 +262,15 @@ def freeze_best(
     if input_rules.is_file():
         sources["reader_rules.json"] = input_rules
     if preprocessor is not None:
-        sources["preprocessor.joblib"] = preprocessor
+        sources["preprocessor.joblib"] = (
+            refit_dir / "preprocessor.joblib"
+            if refit_dir is not None and (refit_dir / "preprocessor.joblib").is_file()
+            else preprocessor
+        )
     if "text_encoder" in best["plan"].get("pipeline", {}):
-        sources["encoder.json"] = run_dir / "encoder.json"
+        sources["encoder.json"] = (refit_dir / "encoder.json"
+                                   if refit_dir is not None and (refit_dir / "encoder.json").is_file()
+                                   else run_dir / "encoder.json")
     hashes = {}
     for name, source in sources.items():
         _copy_exclusive(source, frozen / name)
@@ -316,6 +327,7 @@ def freeze_best(
             member_path = freeze_best(
                 spec, prepared, member, output_root, session_id,
                 destination=frozen / f"member_{index + 1}",
+                refit_dir=(refit_dirs or {}).get(member["experiment_id"]),
             )
             relative = member_path.relative_to(frozen).as_posix()
             bundle["ensemble"].append(relative)
@@ -545,11 +557,11 @@ def run_project(
     development_cache = (
         resource_root.resolve() / ".cache" / "development-embeddings" if resource_root else None
     )
-    if b_analysis not in {"rules", "llm"}:
-        raise ValueError("b_analysis must be rules or llm")
+    if b_analysis not in {"rules", "llm", "auto"}:
+        raise ValueError("b_analysis must be rules, llm, or auto")
     if b_analysis == "llm" and (task_directory is None or planner_mode != "school"):
         raise ValueError("B LLM analysis requires --task and --planner school with a shared D gateway")
-    if task_documents is not None and b_analysis != "llm":
+    if task_documents is not None and b_analysis not in {"llm", "auto"}:
         raise ValueError("--task-doc requires B LLM analysis")
     if task_directory is not None and (config_path is not None or test_config_path is not None):
         raise ValueError("--task is incompatible with --config and --test-config")
@@ -656,7 +668,7 @@ def run_project(
             print(f"[Task] Discovering instructions and development data: {Path(task_directory).resolve()}", flush=True)
             resolution = None
             preflight = None
-            if b_analysis == "llm":
+            if b_analysis in {"llm", "auto"}:
                 from data_b.llm_analysis import EmptyAnalysisReply, resolve_layout, review_quality
 
                 def record_b_fallback(phase: str) -> None:
@@ -675,19 +687,26 @@ def run_project(
                     report = preflight["discovery_report"]
                     write_json(session_dir / "budget.discovery.json", report)
                     summary["budget_fingerprint"] = report["budget_fingerprint"]
-                if gateway is None:
-                    stage = "gateway_init"
-                    gateway = gateway_factory(None, session_dir)
-                    stage = "task_discovery"
-                if not isinstance(gateway.metadata().get("task_budget"), dict):
-                    raise ValueError("B LLM analysis requires a persistent D task budget ledger")
-                try:
-                    resolution = resolve_layout(task_directory, gateway, session_dir / "b_analysis", task_documents)
-                except EmptyAnalysisReply:
-                    if preflight is None or not gateway.recover_empty_reply():
-                        raise
-                    record_b_fallback("layout")
-            discovered = preflight if b_analysis == "llm" and resolution is None else discover_task_directory(
+                use_llm_layout = b_analysis == "llm" or preflight is None or task_documents is not None
+                summary["b_analysis_effective"] = "llm" if use_llm_layout else "rules"
+                if use_llm_layout:
+                    if planner_mode != "school":
+                        raise TaskDirectoryError("Automatic B could not identify the layout; use school mode for LLM discovery")
+                    if gateway is None:
+                        stage = "gateway_init"
+                        gateway = gateway_factory(None, session_dir)
+                        stage = "task_discovery"
+                    if not isinstance(gateway.metadata().get("task_budget"), dict):
+                        raise ValueError("B LLM analysis requires a persistent D task budget ledger")
+                    try:
+                        resolution = resolve_layout(task_directory, gateway, session_dir / "b_analysis", task_documents)
+                    except EmptyAnalysisReply:
+                        if preflight is None or not gateway.recover_empty_reply():
+                            raise
+                        record_b_fallback("layout")
+                else:
+                    print("[B] Automatic analysis accepted the validated rule-based layout.", flush=True)
+            discovered = preflight if preflight is not None and resolution is None else discover_task_directory(
                 Path(task_directory), session_dir / "task_input", max_trials=max_trials or 20,
                 resolution=resolution,
             )
@@ -704,7 +723,8 @@ def run_project(
                         verified = _split_source_paths(preflight_report.get(field))
                         if verified and verified != _split_source_paths(report.get(field)):
                             raise ValueError(f"B changed the {split} sources identified in task discovery")
-                budget_root = PROJECT_ROOT if gateway_factory is not None else root
+                budget_root = ((resource_root.resolve() if resource_root else PROJECT_ROOT)
+                               if gateway_factory is not None else root)
                 expected_budget = _automatic_budget_id(budget_root, report)
                 current_budget = gateway.metadata()["task_budget"]["budget_id"]
                 if (
@@ -896,6 +916,7 @@ def run_project(
         )
         catalogue = runtime_capabilities(
             representation,
+            allow_cnn_install=True,
             pairwise_text=pairwise_text,
             n_train=training_profile["n_train"],
             n_validation=manifest["validation"]["n_samples"],
@@ -1383,29 +1404,44 @@ def run_project(
                     summary["ensemble_members"] = [member["experiment_id"] for member in members]
                     print(f"[Ensemble] validation {score['metric']} = {score['value']:.6f}", flush=True)
             refit_dir = None
+            refit_dirs = {}
             if refit_on_validation:
                 stage = "final_refit"
-                if members:
-                    refit = {"status": "skipped", "reason": "The selected solution is an ensemble"}
-                elif best["plan"]["model"] != LEAF_MODEL_ID:
-                    refit = {"status": "skipped", "reason": "The selected model has no final refit implementation"}
-                else:
-                    from executor_c.final_refit import RECOVERABLE_REFIT_ERRORS, refit_leaf
+                from executor_c.final_refit import RECOVERABLE_REFIT_ERRORS, refit_leaf
+                from executor_c.general_refit import refit_registered
 
-                    log_event(
-                        "final_refit_started", stage=stage, status="started",
-                        details={"experiment_id": best["experiment_id"]},
-                    )
-                    print("[Final refit] Fitting the selected recipe on train and validation.", flush=True)
+                selected = list(members or [best])
+                if best["experiment_id"] not in {item["experiment_id"] for item in selected}:
+                    selected.append(best)
+                outcomes = []
+                log_event("final_refit_started", stage=stage, status="started",
+                          details={"experiment_id": best["experiment_id"], "members": len(selected)})
+                print("[Final refit] Fitting locked recipes on train and validation.", flush=True)
+                for item in selected:
                     refit_output = session_dir / "final_refit"
+                    if members:
+                        refit_output = refit_output / item["experiment_id"]
                     try:
-                        refit = refit_leaf(prepared, best["plan"], refit_output)
+                        if item["plan"]["model"] == LEAF_MODEL_ID:
+                            refit = refit_leaf(prepared, item["plan"], refit_output)
+                        else:
+                            refit = refit_registered(
+                                prepared, item["plan"], refit_output,
+                                feature_cache=development_cache or root / ".cache" / "development-embeddings",
+                                pretrained=pretrained,
+                            )
                     except ContractError as exc:
                         if exc.code not in RECOVERABLE_REFIT_ERRORS:
                             raise
                         refit = {"status": "failed", "error": {"code": exc.code, "message": str(exc)}}
-                    if refit["status"] == "applied":
-                        refit_dir = refit_output
+                    outcomes.append(refit)
+                    if refit["status"] != "applied":
+                        refit_dirs.clear()
+                        break
+                    refit_dirs[item["experiment_id"]] = refit_output
+                if refit_dirs:
+                    refit_dir = refit_dirs[best["experiment_id"]]
+                    refit = {**outcomes[0], "members": outcomes}
                 summary["final_refit"] = refit
                 if refit["status"] == "failed":
                     print(f"[Final refit] {refit['error']['message']} Freezing the train-only winner.", flush=True)
@@ -1421,7 +1457,8 @@ def run_project(
                     print(f"[Final refit] Fitted {refit['n_fit']} rows "
                           f"({refit['n_train']} train + {refit['n_validation']} validation).", flush=True)
             stage = "freeze"
-            bundle = freeze_best(spec, prepared, best, root, session_id, members=members, refit_dir=refit_dir)
+            bundle = freeze_best(spec, prepared, best, root, session_id, members=members,
+                                 refit_dir=refit_dir, refit_dirs=refit_dirs)
             log_event(
                 "bundle_frozen",
                 stage="freeze",
@@ -1721,7 +1758,7 @@ def main(argv: list[str] | None = None) -> int:
                             help="Remove local encoder training and final prediction deadlines")
     run_parser.add_argument("--exclude-text-encoder", action="append", choices=TEXT_ENCODER_IDS,
                             default=[], help="Exclude an encoder from this run. Repeat to exclude more")
-    run_parser.add_argument("--b-analysis", choices=("rules", "llm"), default="rules")
+    run_parser.add_argument("--b-analysis", choices=("rules", "llm", "auto"), default="rules")
     run_parser.add_argument("--task-doc", action="append", help="Relative task document path. Repeat for additional documents")
     run_parser.add_argument(
         "--llm-config", type=Path, default=PROJECT_ROOT / "configs" / "school-api.json"
