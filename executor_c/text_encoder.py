@@ -188,7 +188,7 @@ def _runtime_install_command(
     *, torch_backend: str | None = None, binary_only: bool = False,
 ) -> list[str]:
     """Use uv when available, otherwise bootstrap pip in a cache-local venv."""
-    uv = shutil.which("uv.exe") or shutil.which("uv")
+    uv = shutil.which("uv.exe" if os.name == "nt" else "uv", path=environment.get("PATH"))
     if uv and Path(uv).suffix.lower() in {".cmd", ".bat"}:
         uv = None
     if uv:
