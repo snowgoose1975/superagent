@@ -2,12 +2,12 @@
 
 ## Modules and entry points
 
-- `main.py` coordinates the modules. `predict.py` handles inference with a frozen bundle.
+- `run_task.py` is the portable submission launcher; bash and PowerShell wrappers delegate to it. `main.py` coordinates the modules. `predict.py` handles inference with a frozen bundle.
 - `agent_a/` selects plans. `data_b/` resolves input layouts and prepares artifact manifests. `executor_c/` trains models and manages workers. `evaluation_d/` scores results and manages the school API gateway and budget.
-- `configs/` holds nonsecret configurations. `docs/` holds project documentation. `scripts/` holds synthetic-data utilities. `tests/` holds verification. `.vscode/` holds project-only editor settings.
+- `configs/` holds nonsecret configurations. `docs/` holds project documentation. `scripts/` holds synthetic-data utilities, fixed-solution replay and source packaging. `tests/` holds verification. `.vscode/` holds project-only editor settings.
 - Record the purpose of a new source directory in these instructions or an approved plan before creating it. Use lowercase English names with underscores for source directories.
 - Manual school mode requires the project `.env` and the `SCHOOL_API_KEY` entry. The command-line launcher defaults to school mode. Direct `main.py` runs default to offline mode. Automated checks use synthetic credentials and mock transport. Preserve the user's real credentials and environment configuration.
-- Optional `--b-analysis llm` uses the D gateway and persistent task ledger to resolve declared layouts, review training statistics, and propose declarative preprocessing. Gateway access requires a task identity before the first billed request. B uses validated configuration with fixed local code.
+- The portable launcher's B default is `auto`: validated rules first, LLM fallback for unrecognized layouts or explicit documents. `--b-analysis llm` forces analysis through the D gateway and persistent task ledger. Gateway access requires a task identity before the first billed request. B uses validated configuration with fixed local code.
 
 ## Data and artifacts
 

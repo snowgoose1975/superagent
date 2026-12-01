@@ -13,8 +13,4 @@ fi
 task="${1:?Missing task directory}"
 shift
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-shared="$(cd -- "$root/../superagent-team-v2" && pwd)"
-export SUPERAGENT_SETUP_CACHE="${SUPERAGENT_SETUP_CACHE:-$shared/.cache/setup}"
-export SUPERAGENT_ENCODER_CACHE="${SUPERAGENT_ENCODER_CACHE:-$shared/.cache/encoders}"
-exec bash "$root/run-task.sh" "$task" "${extra[@]}" \
-    --resource-root "$shared" --pretrained cache-only "$@"
+exec bash "$root/run-task.sh" "$task" "${extra[@]}" "$@"

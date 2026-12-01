@@ -161,13 +161,15 @@ e.LocalTextEncoder._encode = encode_mock
                 task_directory=source, output_root=output, pretrained="download", max_trials=3,
             ))
         self.assertEqual(summary["status"], "success", summary)
-        download.assert_called_once()
+        self.assertEqual(download.call_count, 2)
         self.assertEqual(summary["pretrained"]["status"], "trial_failed")
         history = [json.loads(line) for line in (
             output / summary["history_path"]
         ).read_text(encoding="utf-8").splitlines()]
         self.assertEqual(history[1]["error"]["code"], "ENCODER_DOWNLOAD_TIMEOUT")
-        self.assertIn("text_vectorizer", history[2]["plan"]["pipeline"])
+        self.assertEqual(history[2]["plan"]["pipeline"]["text_encoder"]["name"], "qwen3_embedding_4b_q5_k_m")
+        self.assertEqual(history[2]["error"]["code"], "ENCODER_DOWNLOAD_TIMEOUT")
+        self.assertIsNotNone(summary["bundle_path"])
 
     def test_required_completion_reports_encoder_failure_even_when_test_succeeds(self):
         source = self._task(n_fields=1)

@@ -140,6 +140,27 @@ def test_success_records_reservation_then_real_usage_and_safe_request(tmp_path):
     assert "Authorization" not in ledger
 
 
+def test_larger_output_allowance_accepts_and_bills_reasoning_and_answer(tmp_path):
+    transport = FakeTransport((200, {}, _payload(
+        usage={"prompt_tokens": 100, "completion_tokens": 5000,
+               "completion_tokens_details": {"reasoning_tokens": 4096}},
+        text='{"metric":"accuracy"}',
+    )))
+    gateway = SchoolGateway(
+        _config(max_tokens=16_384), "synthetic-only-key", tmp_path,
+        transport=transport,
+    )
+    result = gateway.call_llm([{"role": "user", "content": "Return a JSON plan"}])
+    assert json.loads(transport.requests[0][0].data)["max_tokens"] == 16_384
+    assert result["text"] == '{"metric":"accuracy"}'
+    assert result["output_tokens"] == 5000
+    assert result["cost_rmb"] == pytest.approx(0.020258388)
+    completion = gateway.metadata()["last_completion"]
+    assert completion["reasoning_tokens"] == 4096
+    assert completion["has_usable_text"] is True
+    assert completion["output_limit_reached"] is False
+
+
 def test_request_timeout_cap_only_reduces_configured_timeout(tmp_path):
     transport = FakeTransport(
         (

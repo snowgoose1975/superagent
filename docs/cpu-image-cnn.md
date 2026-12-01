@@ -1,4 +1,4 @@
-# Optional CPU image CNN (`cpu_image_cnn`)
+# Optional image CNN (`cpu_image_cnn`, historical registry ID)
 
 `cpu_image_cnn` is an optional classifier for small image-array tasks. It is
 registered in the Plan 2.0 model catalogue and is only advertised by the runtime
@@ -11,14 +11,16 @@ catalogue when **all** of these hold:
 - the training split has 1..60,000 rows and at most 150,000,000 raw pixel
   elements (for example 40k x 32 x 32 x 3);
 - the task has 2..256 classes and the validation partition fits the inference limits below;
-- the optional CPU Torch runtime is discoverable. The registry and planner use
-  `importlib.util.find_spec("torch")`; they never import Torch or install
-  anything.
+- Torch is discoverable, or the runner enables on-demand installation. The
+  planner does not install dependencies merely to enumerate candidates.
 
-The classifier trains from scratch without external weights. Fitting it makes
-no network calls. The school planner can select it through the existing API
+The classifier trains from scratch without external weights. When selected,
+missing Torch dependencies install in a project cache, using Torch 2.11.0+cu128
+on eligible NVIDIA hardware and a CPU wheel otherwise. GPU installation failure
+retains a CPU installation path. Existing Torch is reused without replacing it.
+The school planner can select it through the existing API
 budget, and the local planner can select it without an API call. Other
-representations and runs without performance mode or the dependency are unchanged.
+representations and runs without performance mode are unchanged.
 
 ## Install (optional)
 
@@ -59,8 +61,9 @@ the CNN with any other image transform.
   applies one shared reflected integer shift in `[-2, 2]` per batch, matching
   the positive development pilot. It is opt-in because a label encoded by
   absolute location must not be altered blindly.
-- Validation labels are never passed to `fit`; there is no auto-tuning against
-  validation data.
+- Search fits never receive validation labels. Optional final refitting uses
+  train+validation only after the entire recipe is locked; it does not tune
+  parameters or select models again.
 
 ## Exposed parameters
 
@@ -79,7 +82,10 @@ and never retains the training tensor. Loading the joblib artifact does not
 import Torch; `predict` / `predict_proba` import Torch, validate that the
 persisted state keys, shapes, and dtypes match the fixed architecture, rebuild
 the module locally, load the same weights, and run in evaluation mode with
-softmax probabilities. No download occurs at inference.
+softmax probabilities. A machine lacking Torch prepares the runtime on demand.
+The default `SUPERAGENT_IMAGE_DEVICE=auto` prefers available CUDA and retries on
+CPU after GPU fit or inference errors. `cpu` forces portable CPU execution.
+Artifacts remain NumPy-only and retain the actual training device as metadata.
 
 Inference is chunked (256 rows per batch) and bounded to 100,000 rows,
 150,000,000 input pixel elements and 16,000,000 output probability elements.
@@ -87,10 +93,12 @@ Class order is the sorted encoded IDs `0..K-1` from the manifest.
 
 ## Resource isolation
 
-On Linux the C worker applies a 3 GiB `RLIMIT_AS` cap for this candidate only,
+For a CPU-only Torch runtime on Linux, the C worker applies a 3 GiB `RLIMIT_AS` cap for this candidate only,
 before loading prepared data and before importing Torch. A lower existing soft
 or hard limit is respected. Windows and other platforms make no hard
-out-of-memory isolation claim.
+out-of-memory isolation claim. CUDA-enabled runtimes skip this CPU address-space
+cap because loading CUDA libraries maps additional virtual memory; the declared
+image, row, pixel and batch limits still apply.
 
 ## Reproduce a development-only trial
 

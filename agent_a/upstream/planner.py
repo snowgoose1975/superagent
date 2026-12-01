@@ -9,7 +9,6 @@ from executor_c.model_registry import (
     EDIT_LEXICAL,
     MODELS,
     PAIRWISE_MODEL_ID,
-    TEXT_ENCODER_ID,
     available_text_encoders,
     candidates_for_profile,
     cnn_pixels_pipeline,
@@ -178,50 +177,52 @@ class Planner:
             if recipe_key(PAIRWISE_MODEL_ID, params, paired, representation) not in tried:
                 return build(PAIRWISE_MODEL_ID, params, paired, "compare signed pairwise lexical features")
 
-        encoder = available_text_encoders(capabilities).get(TEXT_ENCODER_ID)
-        encoder_allowed = (
-            representation == "raw_text" and encoder is not None
-            and "logistic_regression" in spaces
-        )
-        if encoder_allowed and history:
-            model_id = "logistic_regression"
-            params = spaces[model_id][0]
-            semantic = encoder_pipeline(int(overview.get("n_features") or 1))
-            recipes = [(semantic, "compare a frozen text encoder with the classical baseline")]
-            if performance:
-                hybrid = normalize_pipeline("raw_text", {
-                    **semantic,
-                    "text_encoder": {
-                        **semantic["text_encoder"],
-                        "params": {**semantic["text_encoder"]["params"], "lexical": "char_tfidf"},
-                    },
-                })
-                recipes.insert(0, (hybrid, "compare a frozen text encoder plus character TF-IDF"))
-            else:
-                # Keep the short search's single encoder slot.
-                if any("text_encoder" in (item.get("pipeline") or {}) for item in history):
-                    recipes = []
-            for candidate, reason in recipes:
-                if recipe_key(model_id, params, candidate, representation) not in tried:
-                    return build(model_id, params, candidate, reason)
+        offered_encoders = available_text_encoders(capabilities)
+        encoder_allowed = representation == "raw_text" and bool(offered_encoders) and "logistic_regression" in spaces
+        for encoder_name, encoder in offered_encoders.items():
+            if encoder_allowed and history:
+                model_id = "logistic_regression"
+                params = spaces[model_id][0]
+                semantic = encoder_pipeline(int(overview.get("n_features") or 1), encoder_name)
+                recipes = [(semantic, "compare a frozen text encoder with the classical baseline")]
+                if performance:
+                    hybrid = normalize_pipeline("raw_text", {
+                        **semantic,
+                        "text_encoder": {
+                            **semantic["text_encoder"],
+                            "params": {**semantic["text_encoder"]["params"], "lexical": "char_tfidf"},
+                        },
+                    })
+                    recipes.insert(0, (hybrid, "compare a frozen text encoder plus character TF-IDF"))
+                else:
+                    # Keep one semantic trial per available encoder in a short search.
+                    if any(
+                        (item.get("pipeline") or {}).get("text_encoder", {}).get("name") == encoder_name
+                        for item in history
+                    ):
+                        recipes = []
+                for candidate, reason in recipes:
+                    if recipe_key(model_id, params, candidate, representation) not in tried:
+                        return build(model_id, params, candidate, reason)
 
-            if performance and PAIRWISE_MODEL_ID in spaces:
-                paired_params = normalize_params(PAIRWISE_MODEL_ID, {"C": 0.3})
-                if recipe_key(PAIRWISE_MODEL_ID, paired_params, hybrid, representation) not in tried:
-                    return build(
-                        PAIRWISE_MODEL_ID, paired_params, hybrid,
-                        "compare signed lexical and semantic differences in each pair",
-                    )
-                if encoder_offers_edits(encoder) and not any(
-                    (item.get("pipeline") or {}).get("text_encoder", {}).get("params", {}).get("lexical")
-                    == EDIT_LEXICAL
-                    for item in history
-                ):
-                    hybrid["text_encoder"]["params"]["lexical"] = EDIT_LEXICAL
-                    return build(
-                        PAIRWISE_MODEL_ID, paired_params, hybrid,
-                        "compare signed text edits with the paired lexical and semantic baseline",
-                    )
+                if performance and PAIRWISE_MODEL_ID in spaces:
+                    paired_params = normalize_params(PAIRWISE_MODEL_ID, {"C": 0.3})
+                    if recipe_key(PAIRWISE_MODEL_ID, paired_params, hybrid, representation) not in tried:
+                        return build(
+                            PAIRWISE_MODEL_ID, paired_params, hybrid,
+                            "compare signed lexical and semantic differences in each pair",
+                        )
+                    if encoder_offers_edits(encoder) and not any(
+                        (item.get("pipeline") or {}).get("text_encoder", {}).get("params", {}).get("lexical")
+                        == EDIT_LEXICAL
+                        and (item.get("pipeline") or {}).get("text_encoder", {}).get("name") == encoder_name
+                        for item in history
+                    ):
+                        hybrid["text_encoder"]["params"]["lexical"] = EDIT_LEXICAL
+                        return build(
+                            PAIRWISE_MODEL_ID, paired_params, hybrid,
+                            "compare signed text edits with the paired lexical and semantic baseline",
+                        )
 
         def compatible(model_id: str, pipeline: dict[str, Any] | None) -> bool:
             try:

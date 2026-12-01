@@ -242,11 +242,14 @@ def test_auto_offers_leaf_without_forcing_first_trial_or_capping(tmp_path, refit
     ))
     assert summary["stop_reason"] == "test search finished"
     if refit_on_validation:
-        assert summary["final_refit"]["status"] == "skipped"
-        assert summary["final_refit"]["reason"]
+        assert summary["final_refit"]["status"] == "applied"
+        assert summary["final_refit"]["n_fit"] == 52
     bundle = main.read_json(root / summary["bundle_path"])
-    assert bundle["training_policy"] == {"fit_partition": "train", "refit_on_validation": False}
-    assert "refit.json" not in bundle["hashes"]
+    assert bundle["training_policy"] == {
+        "fit_partition": "train+validation" if refit_on_validation else "train",
+        "refit_on_validation": refit_on_validation,
+    }
+    assert ("refit.json" in bundle["hashes"]) is refit_on_validation
     assert summary["test_evaluation"]["status"] == "success"
 
 

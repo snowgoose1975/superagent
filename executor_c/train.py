@@ -51,6 +51,9 @@ def _limit_cnn_worker_memory() -> None:
     """
     if not sys.platform.startswith("linux"):
         return
+    from executor_c.image_runtime import has_cuda_runtime
+    if has_cuda_runtime():
+        return
     try:
         import resource
     except ImportError:
@@ -206,16 +209,15 @@ def run(plan_path: Path, manifest_path: Path, run_dir: Path) -> None:
         if plan["model"] == CNN_MODEL_ID:
             # Defense in depth for direct worker invocation: the optional
             # runtime and task bounds are checked before prepared data is read.
-            if not cpu_torch_available():
-                raise ContractError(
-                    "UNSUPPORTED_MODEL", "The optional CPU Torch runtime is not available",
-                )
             early_manifest = validate_manifest(manifest_path, plan)
             if not cnn_manifest_supported(early_manifest):
                 raise ContractError(
                     "DATA_INVALID",
                     "The image task is outside the cpu_image_cnn shape, row, element, or class limits",
                 )
+            if not cpu_torch_available():
+                from executor_c.image_runtime import ensure_torch
+                ensure_torch()
             # Apply the Linux address-space cap before prepared pixels are mapped.
             _limit_cnn_worker_memory()
         data = load_prepared_data(manifest_path, plan)
@@ -226,14 +228,14 @@ def run(plan_path: Path, manifest_path: Path, run_dir: Path) -> None:
         model = _construct_model(plan, manifest)
         encoder_config = plan.get("pipeline", {}).get("text_encoder")
         if encoder_config is not None:
-            from executor_c.text_encoder import EncoderError, LocalTextEncoder, encoder_manifest
+            from executor_c.text_encoder import EncoderError, create_text_encoder, encoder_manifest
 
             phase = "text_encoding"
             snapshot("running")
             encoder_runtime = read_json(run_dir / "encoder_runtime.json")
             if encoder_runtime.get("enabled") is not True:
                 raise ContractError("ENCODER_DISABLED", "The encoder is disabled for this experiment")
-            encoder = LocalTextEncoder()
+            encoder = create_text_encoder(encoder_config["name"])
             columns = manifest["modality"]["text_columns"]
             field_mode = encoder_config["params"]["field_mode"]
             cache_dir = Path(encoder_runtime["feature_cache"])
@@ -253,7 +255,7 @@ def run(plan_path: Path, manifest_path: Path, run_dir: Path) -> None:
                 stats.append(record)
             X_train, X_valid = matrices
             write_json(run_dir / "encoder.json", {
-                "resource": encoder_manifest(), "packages": encoder.versions,
+                "resource": encoder_manifest(encoder_config["name"]), "packages": encoder.versions,
                 "device": encoder.device, "partitions": stats,
                 "weights": encoder_runtime["weights"],
             })
