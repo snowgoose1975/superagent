@@ -31,17 +31,18 @@ def _plan():
 
 
 def test_school_single_mock_call_runs_real_c_d_and_marks_source(tmp_path):
+    config = _config()
     root = tmp_path / "school_flow"
     config_path = create_demo(root, n_train=72, n_valid=24)
     payloads = []
 
     def transport(request, timeout):
         payloads.append(json.loads(request.data))
-        assert timeout == 90
+        assert timeout == config["timeout"]
         return _response(_plan())
 
     gateway = SchoolGateway(
-        _config(), "synthetic-key-not-a-secret", root / "sessions", transport=transport
+        config, "synthetic-key-not-a-secret", root / "sessions", transport=transport
     )
     summary = read_json(
         team_main.run_project(config_path, root, planner_mode="school", gateway=gateway)
