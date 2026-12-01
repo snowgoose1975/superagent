@@ -3,12 +3,33 @@
 from __future__ import annotations
 
 import csv
+import json
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 from evaluation_d.metric_contracts import score_predictions, validate_metric_spec
 from executor_c.consumer import load_successful_predictions
 from executor_c.contracts import read_json, resolve_data_path, write_json
+
+
+def rank_scored_trials(history: list[dict[str, Any]], metric_spec: dict[str, Any]) -> list[dict[str, Any]]:
+    """Rank successful validation trials with a stable recipe order for exact ties."""
+    direction = -1 if metric_spec["greater_is_better"] else 1
+
+    def key(item: dict[str, Any]) -> tuple:
+        plan = item["plan"]
+        return (
+            direction * item["evaluation"]["value"],
+            plan["model"],
+            json.dumps(plan["params"], sort_keys=True),
+            json.dumps(plan.get("pipeline", {}), sort_keys=True),
+            plan["random_seed"],
+        )
+
+    return sorted(
+        (item for item in history if item.get("status") == "success" and item.get("evaluation") is not None),
+        key=key,
+    )
 
 
 def _read_csv(path: Path, expected_header: list[str]) -> list[list[str]]:

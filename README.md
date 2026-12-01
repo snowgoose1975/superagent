@@ -23,6 +23,8 @@ Replace the task directory name for a different task. Keep each task's instructi
 
 The launcher creates an isolated Python 3.12 environment, installs the CPU classifier dependencies, adds the school gateway to the proxy bypass list, and enables performance search with the school planner. Set `SCHOOL_API_KEY` in the project `.env` using `.env.example` as the template. Keep the key local. Pass `--planner offline` to use local planning, or append other `main.py run` options. The launcher marks runs with failed selected experiments as `degraded` and exits with code 1 while preserving completed artifacts.
 
+The launcher synchronizes its CPU environment with the pinned package versions in `requirements-quality.txt`, ignores inherited Python package paths, and fixes the Python hash seed. Exact validation ties use a stable ordering of the selected recipes. School planning can still propose different experiments. Compare results across machines using the same source revision, task files, and platform, and check each experiment's `environment.json` for the Python and package versions.
+
 Rule-based B discovers established CSV, NPY, and TSV layouts. It also reads declared layouts for line-based text, class directories, image indexes, and flat records. Supported formats also include sharded splits. Add `--b-analysis llm` to use the school gateway for layout discovery, quality review, and declarative preprocessing:
 
 ```bash
@@ -45,7 +47,7 @@ For an eligible text task, the launcher can prepare the public Qwen3-Embedding-0
 
 Performance mode offers a signed pairwise text pipeline for documented two-field binary preferences. It can compare word/character TF-IDF, Qwen embedding differences, and signed token edit features. Small binary all-categorical tables within the encoding limits can also use the XGBoost leaf-neighbour candidate. Calibrated RBF classifiers can compete on bounded table and image representations. Image tasks can also use the spatial pyramid.
 
-An optional CPU image CNN (`cpu_image_cnn`) joins the image performance portfolio when small HW/HWC tasks meet the shape and size limits and CPU Torch is installed locally. It uses the dedicated `cnn_pixels` pipeline, stores only NumPy state, and leaves the default run and other task profiles unchanged. Install it separately with `requirements-cpu-cnn.txt`. [CPU image CNN](docs/cpu-image-cnn.md)
+An optional CPU image CNN (`cpu_image_cnn`) can join the image performance portfolio for small HW/HWC tasks. Set `SUPERAGENT_ENABLE_CPU_CNN=1` when using the launcher with its separately prepared CPU Torch runtime. It uses the dedicated `cnn_pixels` pipeline and stores NumPy state. [CPU image CNN](docs/cpu-image-cnn.md)
 
 The local planner prioritizes promising validation recipes, and both planners use the same validated candidate catalogue.
 

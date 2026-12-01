@@ -5,16 +5,13 @@ from pathlib import Path
 
 import numpy as np
 
-from evaluation_d.evaluate import _score_validation
+from evaluation_d.evaluate import _score_validation, rank_scored_trials
 from executor_c.consumer import load_successful_predictions
 
 
 def compare_ensembles(history: list, runs: Path, manifest: Path, metric: dict):
     greater = metric["greater_is_better"]
-    ranking = sorted(
-        (item for item in history if item["status"] == "success" and item["evaluation"]),
-        key=lambda item: item["evaluation"]["value"], reverse=greater,
-    )
+    ranking = rank_scored_trials(history, metric)
     if len(ranking) < 2:
         return None, []
     # Prefer one representative per model and representation recipe.

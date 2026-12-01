@@ -19,7 +19,7 @@ from typing import Any, Callable
 from agent_a.controller import PackageAController, SchoolAController
 from agent_a.search_config import load_search_config
 from data_b.prepare import load_training_data, prepare_data
-from evaluation_d.evaluate import evaluate, evaluate_training_majority_baseline
+from evaluation_d.evaluate import evaluate, evaluate_training_majority_baseline, rank_scored_trials
 from evaluation_d.final_test import FinalTestError, evaluate_frozen_bundle, format_test_result
 from evaluation_d.logger import append_session_event
 from executor_c.text_encoder import (
@@ -362,15 +362,8 @@ def _check_score(
 def _best_scored_trial(
     history: list[dict[str, Any]], metric_spec: dict[str, Any]
 ) -> dict[str, Any] | None:
-    successful = [
-        item
-        for item in history
-        if item.get("status") == "success" and item.get("evaluation") is not None
-    ]
-    if not successful:
-        return None
-    chooser = max if metric_spec["greater_is_better"] else min
-    return chooser(successful, key=lambda item: item["evaluation"]["value"])
+    ranked = rank_scored_trials(history, metric_spec)
+    return ranked[0] if ranked else None
 
 
 def _decision_error(decision: Any, schema_version: str) -> str | None:

@@ -14,11 +14,32 @@ import main as team_main
 import numpy as np
 import pytest
 from data_b.prepare import prepare_data
-from evaluation_d.evaluate import evaluate
+from evaluation_d.evaluate import evaluate, rank_scored_trials
 from executor_c.contracts import read_json
 from scripts.create_demo import create_demo
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.mark.parametrize("greater_is_better", [True, False])
+def test_validation_ranking_is_stable_across_trial_orders(greater_is_better):
+    def trial(model, value, status="success"):
+        return {
+            "plan": {"model": model, "params": {}, "random_seed": 42},
+            "evaluation": {"value": value},
+            "status": status,
+        }
+
+    best = 0.9 if greater_is_better else 0.1
+    extra = trial("extra_trees", best)
+    forest = trial("random_forest", best)
+    other = trial("logistic_regression", 0.5)
+    failed = trial("catboost", best, "failed")
+    history = [forest, other, extra, failed]
+    for records in (history, history[::-1]):
+        assert rank_scored_trials(records, {"greater_is_better": greater_is_better}) == [
+            extra, forest, other,
+        ]
 
 
 def _history(root: Path, summary: dict[str, Any]) -> list[dict[str, Any]]:

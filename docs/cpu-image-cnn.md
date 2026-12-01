@@ -27,8 +27,9 @@ uv pip install --python 3.12 --target .cache/cpu-cnn-runtime -r requirements-cpu
 ```
 
 The file pins the same CPU wheel as `requirements-encoder.txt`
-(`torch==2.11.0+cpu` on Linux/Windows). The launcher discovers the cache
-automatically when present. There is no default installation or separate API key.
+(`torch==2.11.0+cpu` on Linux/Windows). Enable the installed cache for the
+launcher with `SUPERAGENT_ENABLE_CPU_CNN=1 bash run-task.sh /path/to/task`.
+There is no default installation or separate API key.
 Direct Python commands can set `PYTHONPATH="$PWD/.cache/cpu-cnn-runtime"` to use
 the same runtime.
 

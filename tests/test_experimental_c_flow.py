@@ -57,7 +57,7 @@ def _gateway(tmp_path, calls):
     def transport(_request, _timeout):
         calls.append(1)
         body = {"choices": [{"message": {"content": json.dumps({
-            "model": "logistic_regression", "params": {},
+            "model": "random_forest", "params": {"min_samples_leaf": 40},
         })}}], "usage": {"prompt_tokens": 10, "completion_tokens": 10, "total_tokens": 20}}
         return 200, {}, json.dumps(body).encode()
 
@@ -104,6 +104,7 @@ def test_leaf_seed_then_school_and_final_test(tmp_path, monkeypatch, refit_on_va
     assert history[0]["decision_source"] == "experimental_c"
     assert history[0]["status"] == "success"
     assert history[1]["decision_source"] == "llm"
+    assert history[0]["evaluation"]["value"] > history[1]["evaluation"]["value"]
     assert summary["best_experiment_id"] == history[0]["experiment_id"]
     assert summary["best_validation_accuracy"] == history[0]["evaluation"]["value"]
     bundle_path = root / summary["bundle_path"]

@@ -23,10 +23,16 @@ export UV_NO_PROGRESS="${UV_NO_PROGRESS:-1}"
 export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
 export TOKENIZERS_PARALLELISM=false
 export SUPERAGENT_ENCODER_BATCH_SIZE="${SUPERAGENT_ENCODER_BATCH_SIZE:-4}"
+unset PYTHONPATH PYTHONHOME PYTHONUSERBASE
+export PYTHONNOUSERSITE=1 PYTHONHASHSEED=0
 
 cnn_runtime="$root/.cache/cpu-cnn-runtime"
-if [[ -d "$cnn_runtime" ]]; then
-    export PYTHONPATH="${PYTHONPATH:+$PYTHONPATH:}$cnn_runtime"
+if [[ "${SUPERAGENT_ENABLE_CPU_CNN:-0}" == 1 ]]; then
+    if [[ ! -d "$cnn_runtime" ]]; then
+        printf 'CPU CNN is enabled but its runtime is missing: %s\n' "$cnn_runtime" >&2
+        exit 2
+    fi
+    export PYTHONPATH="$cnn_runtime"
 fi
 
 cache="${SUPERAGENT_SETUP_CACHE:-$root/.cache/setup}"
@@ -43,16 +49,12 @@ if ! command -v uv >/dev/null; then
     export PATH="$cache/bootstrap/bin:$PATH"
 fi
 
-env_dir="$cache/quality-venv"
+env_dir="$cache/quality-venv-locked"
 if [[ ! -x "$env_dir/bin/python" ]]; then
     uv venv --python 3.12 "$env_dir"
 fi
 export UV_CACHE_DIR="${UV_CACHE_DIR:-$cache/uv}"
-package_hash="$(sha256sum requirements.txt requirements-quality.txt)"
-if [[ ! -f "$env_dir/.requirements" ]] || [[ "$(cat "$env_dir/.requirements")" != "$package_hash" ]]; then
-    uv pip install --python "$env_dir/bin/python" -r requirements-quality.txt
-    printf '%s\n' "$package_hash" > "$env_dir/.requirements"
-fi
+uv pip sync --python "$env_dir/bin/python" requirements-quality.txt
 
 flock -u 9
 exec 9>&-

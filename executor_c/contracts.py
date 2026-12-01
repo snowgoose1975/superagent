@@ -150,7 +150,8 @@ def sha256_file(path: str | Path, *, max_bytes: int | None = None) -> str:
 
 def environment_info() -> dict[str, Any]:
     versions: dict[str, str | None] = {}
-    for name in ("numpy", "scikit-learn", "joblib", "xgboost-cpu", "xgboost", "catboost"):
+    for name in ("numpy", "scipy", "pandas", "scikit-learn", "joblib", "threadpoolctl",
+                 "xgboost-cpu", "xgboost", "catboost", "Pillow"):
         try:
             versions[name] = importlib.metadata.version(name)
         except importlib.metadata.PackageNotFoundError:
