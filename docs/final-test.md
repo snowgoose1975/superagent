@@ -6,11 +6,11 @@ The automatic directory runner resolves the test paths in advance but delays arr
 
 ## Final validation refit
 
-The task launcher enables a final refit after validation selection. A single
-selected `xgboost_leaf_neighbours` model refits its encoder, trees, and leaf
-index on the declared train and validation rows using the selected plan and
-seed. The same row and encoded-width limits apply to the combined fit. The
-reported validation score belongs to the original search trial.
+The task launcher enables a final refit after validation selection. All
+registered table, text and image recipes use the same refit worker with the
+locked model, parameters, feature recipe and seed. An ensemble refits each
+selected member and retains the original equal-weight probability average.
+The reported validation score belongs to the original train-only search trial.
 
 ```bash
 bash run-task.sh /path/to/task
@@ -19,14 +19,20 @@ bash run-task.sh /path/to/task
 Pass `--no-refit-on-validation` when a task requires a train-only fit. Direct
 `main.py run` calls enable the step with `--refit-on-validation`.
 
-The step runs in a local worker with a separate deadline, CPU thread limits,
-and a 3 GiB address-space cap on Linux. The frozen bundle records
+The step runs in a separate local worker with CPU thread limits. It does not
+impose a new fixed training deadline; existing estimator limits still apply.
+Table preprocessing, TF-IDF vocabularies, selectors and classifiers are fitted
+again on train+validation. Public pretrained encoders remain frozen; verified
+development embeddings can be reused while the classifier and lexical pipeline
+are refitted. Image recipes reuse their selected transformation and architecture.
+The frozen bundle records
 `fit_partition=train+validation` along with the refit input and model
 checksums. The final scorer validates the bundle before test materialization.
-The session records a skip when the winner is an ensemble, the selected
-model lacks refit support, or the combined data exceed the model's limits.
-On timeout, resource exhaustion, or a fitting failure, the launcher logs
-the error and evaluates the original train-only winner. Failure to verify
+On a resource or fitting failure, the launcher logs the error and evaluates
+the original train-only winner. If any ensemble member cannot be refitted,
+all members revert to their original train-only artifacts; mixed fit policies
+are not published. Model-specific input limits may reject a combined fit.
+Failure to verify
 refit inputs or provenance leaves the original trial as a partial bundle
 and stops before test evaluation.
 
@@ -35,6 +41,19 @@ For a deterministic replay of the registered leaf recipe with the launcher, use
 This runs one predetermined recipe and its final refit. Use automatic
 selection to compare the full candidate set. Use the task's prescribed fit
 partitions when reporting results.
+
+To compare final refitting against an existing successful validation selection
+without another search, use:
+
+```bash
+python scripts/refit_locked_solution.py --summary /path/to/session/summary.json --output-root /new/replay-directory --refit-on-validation --pretrained cache-only
+```
+
+The replay keeps the selected members, parameters, preprocessing recipes and
+ensemble weights fixed. Its output records that it is a controlled replay,
+rather than a new autonomous run. It reuses verified development embeddings and
+evaluates test only after freezing the new bundle. Original reports and bundles
+are preserved. Omitting the refit flag copies the original train-only solution.
 
 To evaluate an existing final bundle:
 

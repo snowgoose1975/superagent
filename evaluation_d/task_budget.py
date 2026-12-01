@@ -178,11 +178,8 @@ def _file_lock(path: Path) -> Iterator[None]:
         if os.name == "nt":
             import msvcrt
 
-            stream.seek(0)
-            if stream.read(1) == b"":
-                stream.seek(0)
-                stream.write(b"0")
-                stream.flush()
+            # Windows can lock a byte beyond EOF. Reading or initializing that
+            # byte first races with another holder and raises PermissionError.
             stream.seek(0)
             while True:
                 try:

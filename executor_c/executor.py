@@ -83,15 +83,17 @@ def _check_cnn_plan(plan: dict[str, Any], manifest: dict[str, Any]) -> None:
         raise ContractError(
             "PLAN_INVALID", "cpu_image_cnn requires the cnn_pixels image transform",
         )
-    if not cpu_torch_available():
-        raise ContractError(
-            "UNSUPPORTED_MODEL", "The optional CPU Torch runtime is not available",
-        )
     if not cnn_manifest_supported(manifest):
         raise ContractError(
             "DATA_INVALID",
             "The image task is outside the cpu_image_cnn shape, row, element, or class limits",
         )
+    if not cpu_torch_available():
+        from executor_c.image_runtime import ensure_torch
+        try:
+            ensure_torch()
+        except (ImportError, OSError, RuntimeError) as exc:
+            raise ContractError("UNSUPPORTED_MODEL", "Could not prepare the selected image runtime") from exc
 
 
 def _base_result(task_id: str, data_version: str, experiment_id: str) -> dict[str, Any]:
@@ -201,6 +203,9 @@ def execute(
                 Path(__file__).with_name("cnn_classifier.py"),
                 "cnn_classifier.snapshot.py",
             )
+            source_paths["image_runtime.py"] = (
+                Path(__file__).with_name("image_runtime.py"), "image_runtime.snapshot.py",
+            )
         pipeline = plan.get("pipeline")
         if plan.get("model") == LEAF_MODEL_ID:
             source_paths["leaf_neighbours.py"] = (
@@ -216,6 +221,12 @@ def execute(
         if isinstance(pipeline, dict) and "text_encoder" in pipeline:
             source_paths["text_encoder.py"] = (
                 Path(__file__).with_name("text_encoder.py"), "text_encoder.snapshot.py",
+            )
+            source_paths["gguf_encoder.py"] = (
+                Path(__file__).with_name("gguf_encoder.py"), "gguf_encoder.snapshot.py",
+            )
+            source_paths["llama_cuda.py"] = (
+                Path(__file__).with_name("llama_cuda.py"), "llama_cuda.snapshot.py",
             )
         hashes: dict[str, str] = {}
         for name, (source_path, snapshot_name) in source_paths.items():
@@ -264,6 +275,10 @@ def execute(
         worker_env["PYTHONPATH"] = os.pathsep.join(
             part for part in (str(project_root), existing_pythonpath) if part
         )
+        if normalized_plan["model"] == CNN_MODEL_ID:
+            from executor_c.image_runtime import paths
+            cached = [str(path) for path in paths() if (path / ".ready").is_file()]
+            worker_env["PYTHONPATH"] += os.pathsep + os.pathsep.join(cached)
         for key in (
             "OMP_NUM_THREADS",
             "MKL_NUM_THREADS",

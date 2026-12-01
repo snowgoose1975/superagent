@@ -451,6 +451,18 @@ class BLLMTests(unittest.TestCase):
             rows = list(csv.reader(stream))
         self.assertEqual(len(rows), 13)
 
+    def test_auto_uses_llm_when_rules_cannot_identify_nonstandard_files(self):
+        value = self.layout()
+        value["partitions"]["test"] = None
+        gateway = self.gateway([value, self.quality(), {"model": "logistic_regression", "params": {}}])
+        path = team_main.run_project(task_directory=self.source, output_root=self.area / "auto-output",
+                                     planner_mode="school", gateway=gateway, max_trials=1, b_analysis="auto",
+                                     task_documents=["使用说明.md"])
+        summary = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(summary["status"], "success", summary.get("error"))
+        self.assertEqual(summary["b_analysis_effective"], "llm")
+        self.assertEqual(summary["llm_gateway"]["call_attempts"], 3)
+
     def test_training_change_during_review_invalidates_loaded_partition(self):
         gateway = self.gateway([self.layout(), self.quality()])
         resolution, discovered = self.discover(gateway)

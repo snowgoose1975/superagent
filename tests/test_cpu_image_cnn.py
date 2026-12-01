@@ -32,6 +32,11 @@ from predict import predict_bundle
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
+@pytest.fixture(autouse=True)
+def cpu_reference_device(monkeypatch):
+    monkeypatch.setenv("SUPERAGENT_IMAGE_DEVICE", "cpu")
+
+
 def _modality(image_shape=(8, 8, 3), value_range=(0, 255)):
     shape = list(image_shape)
     return {
@@ -295,8 +300,13 @@ def test_executor_rejects_cnn_before_heavy_work(monkeypatch):
         "modality": {"image_shape": [8, 8, 3]},
     }
     monkeypatch.setattr(executor, "cpu_torch_available", lambda: False)
-    with pytest.raises(ContractError):
-        executor._check_cnn_plan(plan, manifest)
+    from executor_c import image_runtime
+    with monkeypatch.context() as patch:
+        def unavailable():
+            raise RuntimeError("synthetic missing runtime")
+        patch.setattr(image_runtime, "ensure_torch", unavailable)
+        with pytest.raises(ContractError):
+            executor._check_cnn_plan(plan, manifest)
     monkeypatch.setattr(executor, "cpu_torch_available", lambda: True)
     executor._check_cnn_plan(plan, manifest)
     with pytest.raises(ContractError):

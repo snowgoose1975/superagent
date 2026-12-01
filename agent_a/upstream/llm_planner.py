@@ -27,7 +27,6 @@ from executor_c.model_registry import (
     CNN_MODEL_ID,
     EDIT_LEXICAL,
     PAIRWISE_MODEL_ID,
-    TEXT_ENCODER_ID,
     available_text_encoders,
     cnn_pixels_pipeline,
     default_pipeline,
@@ -328,7 +327,7 @@ def _system_message(context: dict[str, Any]) -> str:
             "with the same vocabulary. Its default is separate word_char TF-IDF. An encoder "
             "pipeline for this model must use separate fields and a listed lexical hybrid mode."
         )
-        if encoder_offers_edits(offered_encoders.get(TEXT_ENCODER_ID, {})):
+        if any(encoder_offers_edits(item) for item in offered_encoders.values()):
             guidance.append(
                 f"Here lexical={EDIT_LEXICAL} adds signed token changes to the semantic and lexical "
                 "comparison. If untried after a baseline, consider this distinct representation "
