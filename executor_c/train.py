@@ -226,14 +226,14 @@ def run(plan_path: Path, manifest_path: Path, run_dir: Path) -> None:
         model = _construct_model(plan, manifest)
         encoder_config = plan.get("pipeline", {}).get("text_encoder")
         if encoder_config is not None:
-            from executor_c.text_encoder import EncoderError, LocalTextEncoder, encoder_manifest
+            from executor_c.text_encoder import EncoderError, create_text_encoder, encoder_manifest
 
             phase = "text_encoding"
             snapshot("running")
             encoder_runtime = read_json(run_dir / "encoder_runtime.json")
             if encoder_runtime.get("enabled") is not True:
                 raise ContractError("ENCODER_DISABLED", "The encoder is disabled for this experiment")
-            encoder = LocalTextEncoder()
+            encoder = create_text_encoder(encoder_config["name"])
             columns = manifest["modality"]["text_columns"]
             field_mode = encoder_config["params"]["field_mode"]
             cache_dir = Path(encoder_runtime["feature_cache"])
@@ -253,7 +253,7 @@ def run(plan_path: Path, manifest_path: Path, run_dir: Path) -> None:
                 stats.append(record)
             X_train, X_valid = matrices
             write_json(run_dir / "encoder.json", {
-                "resource": encoder_manifest(), "packages": encoder.versions,
+                "resource": encoder_manifest(encoder_config["name"]), "packages": encoder.versions,
                 "device": encoder.device, "partitions": stats,
                 "weights": encoder_runtime["weights"],
             })

@@ -1,6 +1,6 @@
 {
   "schema_version": "2.0",
-  "registry_version": "1.6",
+  "registry_version": "2.0",
   "problem_type": "classification",
   "models": {
     "random_forest": {
@@ -997,6 +997,33 @@
         },
         "weights_mb": 1190,
         "device": "cpu or cuda"
+      },
+      "qwen3_embedding_4b_q5_k_m": {
+        "model": "logistic_regression",
+        "supported_models": [
+          "logistic_regression",
+          "paired_logistic_regression"
+        ],
+        "parameters": {
+          "field_mode": {
+            "type": "enum",
+            "choices": [
+              "shared",
+              "separate"
+            ]
+          },
+          "lexical": {
+            "type": "enum",
+            "choices": [
+              "none",
+              "char_tfidf",
+              "char_tfidf_edits"
+            ]
+          }
+        },
+        "weights_mb": 2889,
+        "device": "cpu",
+        "quantization": "Q5_K_M"
       }
     },
     "image_transform": {

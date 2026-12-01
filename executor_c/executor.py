@@ -217,6 +217,9 @@ def execute(
             source_paths["text_encoder.py"] = (
                 Path(__file__).with_name("text_encoder.py"), "text_encoder.snapshot.py",
             )
+            source_paths["gguf_encoder.py"] = (
+                Path(__file__).with_name("gguf_encoder.py"), "gguf_encoder.snapshot.py",
+            )
         hashes: dict[str, str] = {}
         for name, (source_path, snapshot_name) in source_paths.items():
             if source_path.is_file():

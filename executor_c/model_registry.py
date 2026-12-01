@@ -11,8 +11,10 @@ from dataclasses import dataclass
 from typing import Any
 
 CAPABILITY_SCHEMA_VERSION = "2.0"
-REGISTRY_VERSION = "1.6"
+REGISTRY_VERSION = "2.0"
+GGUF_ENCODER_ID = "qwen3_embedding_4b_q5_k_m"
 TEXT_ENCODER_ID = "qwen3_embedding_0_6b"
+TEXT_ENCODER_IDS = (TEXT_ENCODER_ID, GGUF_ENCODER_ID)
 PAIRWISE_MODEL_ID = "paired_logistic_regression"
 LEAF_MODEL_ID = "xgboost_leaf_neighbours"
 EDIT_LEXICAL = "char_tfidf_edits"
@@ -453,7 +455,18 @@ def capabilities() -> dict[str, Any]:
                     },
                     "weights_mb": 1190,
                     "device": "cpu or cuda",
-                }
+                },
+                GGUF_ENCODER_ID: {
+                    "model": "logistic_regression",
+                    "supported_models": ["logistic_regression", PAIRWISE_MODEL_ID],
+                    "parameters": {
+                        "field_mode": {"type": "enum", "choices": ["shared", "separate"]},
+                        "lexical": {"type": "enum", "choices": ["none", *HYBRID_LEXICAL]},
+                    },
+                    "weights_mb": 2889,
+                    "device": "cpu",
+                    "quantization": "Q5_K_M",
+                },
             },
             "image_transform": {
                 "flatten_scale": {}, "gradient_cells": {}, "spatial_pyramid": {},
@@ -563,7 +576,7 @@ def normalize_pipeline(representation: str, pipeline: Any) -> dict[str, Any]:
             "text_vectorizer" in pipeline
             or not isinstance(encoder, dict)
             or set(encoder) != {"name", "params"}
-            or encoder["name"] != TEXT_ENCODER_ID
+            or encoder["name"] not in TEXT_ENCODER_IDS
             or not isinstance(encoder["params"], dict)
             or set(encoder["params"]) - {"field_mode", "lexical"}
         ):
@@ -578,7 +591,7 @@ def normalize_pipeline(representation: str, pipeline: Any) -> dict[str, Any]:
         params = {"field_mode": mode}
         if lexical != "none":
             params["lexical"] = lexical
-        normalized["text_encoder"] = {"name": TEXT_ENCODER_ID, "params": params}
+        normalized["text_encoder"] = {"name": encoder["name"], "params": params}
     elif representation == "raw_text":
         text = pipeline.get("text_vectorizer", normalized["text_vectorizer"])
         if (
@@ -659,10 +672,10 @@ def encoder_offers_edits(metadata: dict[str, Any]) -> bool:
     return EDIT_LEXICAL in metadata.get("parameters", {}).get("lexical", {}).get("choices", ())
 
 
-def encoder_pipeline(n_features: int) -> dict[str, Any]:
+def encoder_pipeline(n_features: int, name: str = TEXT_ENCODER_ID) -> dict[str, Any]:
     return normalize_pipeline("raw_text", {
         "text_encoder": {
-            "name": TEXT_ENCODER_ID,
+            "name": name,
             "params": {"field_mode": "separate" if n_features > 1 else "shared"},
         }
     })
@@ -769,15 +782,13 @@ def runtime_capabilities(
     }
     if not (experimental_c in {"edits", "auto"} and pairwise_text and performance
             and n_train is not None and 1 <= n_train <= MAX_EDIT_ROWS):
-        result["pipeline_components"]["text_encoder"][TEXT_ENCODER_ID]["parameters"][
-            "lexical"
-        ]["choices"].remove(EDIT_LEXICAL)
+        for metadata in result["pipeline_components"]["text_encoder"].values():
+            metadata["parameters"]["lexical"]["choices"].remove(EDIT_LEXICAL)
     if CNN_MODEL_ID not in result["models"]:
         result["pipeline_components"]["image_transform"].pop(CNN_IMAGE_TRANSFORM, None)
     if PAIRWISE_MODEL_ID not in result["models"]:
-        result["pipeline_components"]["text_encoder"][TEXT_ENCODER_ID]["supported_models"].remove(
-            PAIRWISE_MODEL_ID,
-        )
+        for metadata in result["pipeline_components"]["text_encoder"].values():
+            metadata["supported_models"].remove(PAIRWISE_MODEL_ID)
     if not performance:
         result["pipeline_components"]["image_transform"].pop("spatial_pyramid", None)
         result["pipeline_components"]["text_vectorizer"].pop("hashing", None)

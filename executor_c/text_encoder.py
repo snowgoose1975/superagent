@@ -34,6 +34,7 @@ RUNTIME_PACKAGES = ("torch", "transformers", "tokenizers", "huggingface-hub", "s
 MAX_LENGTH = 256
 DIMENSION = 512
 DOWNLOAD_TIMEOUT = 1800
+LARGE_MODEL_DOWNLOAD_TIMEOUT = 7200
 RUNTIME_TIMEOUT = 1800
 MIN_FREE_BYTES = 2_000_000_000
 MAX_FEATURE_BYTES = 256 * 1024 * 1024
@@ -50,7 +51,11 @@ class EncoderError(ValueError):
         super().__init__(message)
 
 
-def encoder_manifest() -> dict[str, Any]:
+def encoder_manifest(name: str = ENCODER_ID) -> dict[str, Any]:
+    if name != ENCODER_ID:
+        from executor_c.gguf_encoder import gguf_manifest
+
+        return gguf_manifest(name)
     return {
         "name": ENCODER_ID, "repository": REPO, "revision": REVISION,
         "weights_sha256": WEIGHT_SHA256, "max_length": MAX_LENGTH,
@@ -80,11 +85,15 @@ def _complete(path: Path) -> bool:
     )
 
 
-def encoder_status(mode: str, *, n_rows: int, n_fields: int) -> str:
+def encoder_status(mode: str, *, n_rows: int, n_fields: int, name: str = ENCODER_ID) -> str:
+    if name != ENCODER_ID:
+        from executor_c.gguf_encoder import gguf_status
+
+        return gguf_status(mode, n_rows=n_rows, n_fields=n_fields, name=name)
     if mode == "disabled":
         return "disabled"
     dependencies_ready = all(dependency_versions().values())
-    if not dependencies_ready and (mode == "cache-only" or not shutil.which("uv")):
+    if not dependencies_ready and mode == "cache-only":
         return "missing_dependencies"
     if n_rows * n_fields * DIMENSION * 4 > MAX_FEATURE_BYTES:
         return "feature_limit"
@@ -174,21 +183,57 @@ def _public_environment() -> dict[str, str]:
     }}
 
 
+def _runtime_install_command(
+    staging: Path, requirements: Path, environment: dict[str, str], timeout: float,
+    *, torch_backend: str | None = None, binary_only: bool = False,
+) -> list[str]:
+    """Use uv when available, otherwise bootstrap pip in a cache-local venv."""
+    uv = shutil.which("uv.exe") or shutil.which("uv")
+    if uv:
+        command = [uv, "--no-config", "pip", "install", "--python", sys.executable,
+                   "--target", str(staging), "--index-strategy", "unsafe-best-match"]
+        if torch_backend:
+            command.extend(["--torch-backend", torch_backend])
+    else:
+        bootstrap = staging / ".installer"
+        result = subprocess.run(
+            [sys.executable, "-m", "venv", "--copies", str(bootstrap)],
+            env=environment, timeout=timeout, check=False,
+        )
+        if result.returncode:
+            raise EncoderError("ENCODER_DEPENDENCIES", "Could not bootstrap a local pip installer")
+        python = bootstrap / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        command = [str(python), "-m", "pip", "install", "--target", str(staging)]
+        environment.setdefault("PIP_CACHE_DIR", str(staging.parent / "pip-cache"))
+    if binary_only:
+        command.extend(["--only-binary", ":all:"])
+    command.extend(["-r", str(requirements)])
+    return command
+
+
 def _prepare_runtime() -> bool:
     if all(dependency_versions().values()):
         return False
-    uv = shutil.which("uv")
-    if uv is None:
-        raise EncoderError("ENCODER_DEPENDENCIES", "Automatic CPU encoder setup requires uv")
     WEIGHTS_ROOT.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=".runtime-", dir=WEIGHTS_ROOT))
+    if staging.resolve().parent != WEIGHTS_ROOT.resolve():
+        raise EncoderError("ENCODER_DEPENDENCIES", "Runtime staging must stay inside the encoder cache")
     print("[C] Preparing CPU dependencies for the selected encoder.", flush=True)
     try:
+        environment = _public_environment()
+        environment.setdefault("UV_CACHE_DIR", str(PROJECT_ROOT / ".cache" / "setup" / "uv"))
+        temporary_root = PROJECT_ROOT / ".cache" / "setup" / "tmp"
+        temporary_root.mkdir(parents=True, exist_ok=True)
+        for name in ("TEMP", "TMP", "TMPDIR"):
+            environment[name] = str(temporary_root)
+        environment.setdefault("UV_LINK_MODE", "copy")
+        command = _runtime_install_command(
+            staging, PROJECT_ROOT / "requirements-encoder.txt", environment, RUNTIME_TIMEOUT,
+            torch_backend="cpu", binary_only=True,
+        )
         result = subprocess.run(
-            [uv, "--no-config", "pip", "install", "--torch-backend", "cpu",
-             "--python", sys.executable, "--target", str(staging),
-             "-r", str(PROJECT_ROOT / "requirements-encoder.txt")],
-            env=_public_environment(), timeout=RUNTIME_TIMEOUT, check=False,
+            command,
+            env=environment, timeout=RUNTIME_TIMEOUT, check=False,
         )
         if result.returncode != 0:
             raise EncoderError("ENCODER_DEPENDENCIES", "Automatic installation of CPU encoder dependencies failed")
@@ -198,6 +243,11 @@ def _prepare_runtime() -> bool:
         }
         if not set(RUNTIME_PACKAGES).issubset(installed):
             raise EncoderError("ENCODER_DEPENDENCIES", "The automatically installed CPU encoder dependencies are incomplete")
+        bootstrap = staging / ".installer"
+        if bootstrap.is_dir():
+            if not bootstrap.resolve().is_relative_to(staging.resolve()):
+                raise EncoderError("ENCODER_DEPENDENCIES", "Installer staging escaped the runtime cache")
+            shutil.rmtree(bootstrap)
         (staging / ".ready").touch()
         try:
             staging.rename(RUNTIME)
@@ -213,7 +263,13 @@ def _prepare_runtime() -> bool:
         shutil.rmtree(staging, ignore_errors=True)
 
 
-def prepare_weights(mode: str, timeout: float = DOWNLOAD_TIMEOUT) -> dict[str, Any]:
+def prepare_weights(
+    mode: str, timeout: float = DOWNLOAD_TIMEOUT, *, name: str = ENCODER_ID,
+) -> dict[str, Any]:
+    if name != ENCODER_ID:
+        from executor_c.gguf_encoder import prepare_gguf_weights
+
+        return prepare_gguf_weights(mode, timeout=timeout, name=name)
     root = WEIGHTS_ROOT
     target = _snapshot(root)
     started = time.monotonic()
@@ -335,7 +391,7 @@ class LocalTextEncoder:
                 positions = tokens["attention_mask"].sum(dim=1) - 1
                 hidden = self._model(**tokens, use_cache=False).last_hidden_state
                 pooled = hidden[torch.arange(len(batch), device=self.device), positions, :DIMENSION]
-                output.append(normalize(pooled, p=2, dim=1).cpu().numpy())
+                output.append(normalize(pooled, p=2, dim=1).float().cpu().numpy())
                 now = time.monotonic()
                 if now >= next_report:
                     print(f"[Encoder] Encoded {start + len(batch)}/{len(texts)} texts", flush=True)
@@ -355,7 +411,7 @@ class LocalTextEncoder:
             raise EncoderError("ENCODER_FEATURE_LIMIT", "Encoder vectors exceed the memory limit")
         path = None
         if cache_dir is not None and source_hash is not None and partition in {"train", "validation"}:
-            key = {"encoder": encoder_manifest(), "source": source_hash,
+            key = {"encoder": encoder_manifest(getattr(self, "name", ENCODER_ID)), "source": source_hash,
                    "columns": columns, "field_mode": field_mode, "versions": self.versions,
                    "device": self.device, "dtype": "float32", "partition": partition}
             digest = hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()
@@ -390,6 +446,14 @@ class LocalTextEncoder:
         return result, {"partition": partition, "cache_hit": False, "rows": len(result),
                         "truncated_fields": self.truncated_fields,
                         "seconds": round(time.monotonic() - started, 3)}
+
+
+def create_text_encoder(name: str = ENCODER_ID) -> LocalTextEncoder:
+    if name == ENCODER_ID:
+        return LocalTextEncoder()
+    from executor_c.gguf_encoder import GGUFTextEncoder
+
+    return GGUFTextEncoder(name)
 
 
 if __name__ == "__main__":

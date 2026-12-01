@@ -43,6 +43,21 @@ Table tasks support numeric and categorical features with linear, tree, and boos
 
 For an eligible text task, the launcher can prepare the public Qwen3-Embedding-0.6B model after the planner selects it. On first use this downloads CPU dependencies and about 1.19 GB of pinned weights. The checksum is verified before loading. Later runs with the same output root can reuse the weights and matching development embeddings. Reuse checks the data digest, partition, field order, encoder version, and runtime. `--pretrained cache-only` uses existing resources. `--pretrained disabled` disables encoder choices. [Multimodal tasks](docs/multimodal-tasks.md)
 
+The default text portfolio also offers the official **Qwen3-Embedding-4B-GGUF
+Q5_K_M** encoder (`qwen3_embedding_4b_q5_k_m`). A chooses it from the same feature
+catalogue as 0.6B; C automatically prepares its CPU llama.cpp runtime and about
+2.89 GB of pinned, checksum-verified weights only when selected. It supports the
+existing TF-IDF and paired-edit combinations, records resource and cache metadata,
+and works with frozen prediction bundles. Set `SUPERAGENT_GGUF_CACHE` to choose
+its cache directory. Ordinary task runs enable both **0.6B and GGUF**; these are
+the complete supported embedding portfolio. Dependencies install into local
+caches, using uv when available or an automatically bootstrapped local pip
+installer otherwise. GGUF uses prebuilt CPU wheels and does not require CUDA,
+PyTorch, Transformers, or a local C++ compiler. A native-library import check
+must pass before a newly installed GGUF runtime becomes available. Failed
+preparation is logged, and other available candidates can continue.
+[Encoder resources and setup](docs/c-pretrained-encoder-plan.md)
+
 Performance mode offers a signed pairwise text pipeline for documented two-field binary preferences. It can compare word/character TF-IDF, Qwen embedding differences, and signed token edit features. Small binary all-categorical tables within the encoding limits can also use the XGBoost leaf-neighbour candidate. Calibrated RBF classifiers can compete on bounded table and image representations. Image tasks can also use the spatial pyramid.
 
 An optional CPU image CNN (`cpu_image_cnn`) joins the image performance portfolio when small HW/HWC tasks meet the shape and size limits and CPU Torch is installed locally. It uses the dedicated `cnn_pixels` pipeline, stores only NumPy state, and leaves the default run and other task profiles unchanged. Install it separately with `requirements-cpu-cnn.txt`. [CPU image CNN](docs/cpu-image-cnn.md)

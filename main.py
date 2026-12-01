@@ -23,7 +23,7 @@ from evaluation_d.evaluate import evaluate, evaluate_training_majority_baseline
 from evaluation_d.final_test import FinalTestError, evaluate_frozen_bundle, format_test_result
 from evaluation_d.logger import append_session_event
 from executor_c.text_encoder import (
-    DOWNLOAD_TIMEOUT, ENCODER_ID, MODES as ENCODER_MODES, EncoderError,
+    DOWNLOAD_TIMEOUT, LARGE_MODEL_DOWNLOAD_TIMEOUT, ENCODER_ID, MODES as ENCODER_MODES, EncoderError,
     encoder_status, prepare_weights,
 )
 from evaluation_d.school_gateway import GatewayError
@@ -34,7 +34,7 @@ from executor_c.diagnostics import safe_history_view
 from executor_c.executor import execute
 from executor_c.model_registry import (
     EDIT_LEXICAL, LEAF_MODEL_ID, MAX_LEAF_ONEHOT_WIDTH, NATIVE_TABLE_MODELS, PAIRWISE_MODEL_ID,
-    default_pipeline, runtime_capabilities,
+    TEXT_ENCODER_IDS, default_pipeline, runtime_capabilities,
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parent
@@ -436,7 +436,10 @@ def _execute_trial(
         if "text_encoder" in plan.get("pipeline", {}):
             if not encoder_available:
                 raise EncoderError("ENCODER_UNAVAILABLE", "The local encoder is unavailable for this trial")
-            weights = prepare_weights(pretrained, timeout=download_timeout)
+            encoder_name = plan["pipeline"]["text_encoder"]["name"]
+            if encoder_name != ENCODER_ID and encoder_no_time_limit:
+                download_timeout = max(download_timeout, LARGE_MODEL_DOWNLOAD_TIMEOUT)
+            weights = prepare_weights(pretrained, timeout=download_timeout, name=encoder_name)
             entry["encoder"] = {"weights": weights}
             relative = execute(
                 plan, prepared["data_manifest_path"], root / "runs",
@@ -516,6 +519,7 @@ def run_project(
     max_trials: int | None = 20,
     pretrained: str = "disabled",
     encoder_no_time_limit: bool = False,
+    excluded_text_encoders: list[str] | None = None,
     performance: bool = False,
     require_complete: bool = False,
     b_analysis: str = "rules",
@@ -527,6 +531,9 @@ def run_project(
     """Run discovery, validation search, freezing, and independent test evaluation."""
     if pretrained not in ENCODER_MODES:
         raise ValueError("pretrained must be disabled, cache-only, or download")
+    excluded_encoders = set(excluded_text_encoders or ())
+    if excluded_encoders.difference(TEXT_ENCODER_IDS):
+        raise ValueError("excluded_text_encoders contains an unregistered encoder")
     if encoder_no_time_limit and pretrained == "disabled":
         raise ValueError("--encoder-no-time-limit requires --pretrained cache-only or download")
     if planner_mode not in {"offline", "school"}:
@@ -841,18 +848,29 @@ def run_project(
         stage = "search"
         local_encoder = "not_text"
         if manifest.get("representation") == "raw_text":
-            local_encoder = encoder_status(
+            local_encoder = "excluded" if ENCODER_ID in excluded_encoders else encoder_status(
                 pretrained,
                 n_rows=training_profile["n_train"] + spec["partitions"]["validation"]["n_samples"],
                 n_fields=manifest["n_features"],
             )
+        encoder_states = {ENCODER_ID: local_encoder}
+        if manifest.get("representation") == "raw_text":
+            for encoder_name in TEXT_ENCODER_IDS:
+                if encoder_name != ENCODER_ID:
+                    encoder_states[encoder_name] = "excluded" if encoder_name in excluded_encoders else encoder_status(
+                        pretrained, name=encoder_name,
+                        n_rows=training_profile["n_train"] + spec["partitions"]["validation"]["n_samples"],
+                        n_fields=manifest["n_features"],
+                    )
         long_encoder_run = (
             (encoder_no_time_limit or performance or pretrained == "download")
-            and local_encoder in {"cached", "downloadable"}
+            and any(state in {"cached", "downloadable"} for state in encoder_states.values())
         )
         session_deadline_enabled = search_config is not None and not (long_encoder_run or performance)
         summary["pretrained"] = {
             "mode": pretrained, "status": local_encoder, "no_time_limit": long_encoder_run,
+            "encoders": encoder_states,
+            "excluded_encoders": sorted(excluded_encoders),
         }
         if local_encoder in {"cached", "downloadable"} and session_deadline_enabled:
             search_config["finalize_reserve_seconds"] = max(
@@ -950,11 +968,14 @@ def run_project(
                 time_remaining = None
             trial_catalogue = copy.deepcopy(catalogue)
             encoder_available = local_encoder in {"cached", "downloadable"}
-            if encoder_available:
-                trial_catalogue["pipeline_components"]["text_encoder"][ENCODER_ID][
-                    "availability"
-                ] = local_encoder
-            else:
+            offered = trial_catalogue["pipeline_components"].get("text_encoder", {})
+            for encoder_name in list(offered):
+                state = encoder_states.get(encoder_name, "unavailable")
+                if state in {"cached", "downloadable"}:
+                    offered[encoder_name]["availability"] = state
+                else:
+                    offered.pop(encoder_name)
+            if not offered:
                 trial_catalogue["pipeline_components"].pop("text_encoder", None)
             context = {
                 "task_id": spec["task_id"],
@@ -1065,7 +1086,9 @@ def run_project(
                     representation=representation,
                     pipeline=decision.get("pipeline", default_pipeline(representation)),
                 )
-            if "text_encoder" in plan_value.get("pipeline", {}) and encoder_available:
+            selected_encoder = plan_value.get("pipeline", {}).get("text_encoder", {}).get("name")
+            encoder_available = encoder_states.get(selected_encoder) in {"cached", "downloadable"}
+            if selected_encoder and encoder_available:
                 encoder_window = (
                     remaining_training if session_deadline_enabled
                     else DOWNLOAD_TIMEOUT + max(30, timeout_seconds)
@@ -1117,10 +1140,9 @@ def run_project(
                 performance=performance,
             )
             if "text_encoder" in plan.get("pipeline", {}):
-                if entry["status"] == "success":
-                    local_encoder = "cached"
-                else:
-                    local_encoder = "trial_failed"
+                state = "cached" if entry["status"] == "success" else "trial_failed"
+                encoder_states[plan["pipeline"]["text_encoder"]["name"]] = state
+                local_encoder = encoder_states[ENCODER_ID]
                 summary["pretrained"]["status"] = local_encoder
             value = (entry.get("evaluation") or {}).get("value")
             if type(value) in (int, float):
@@ -1697,6 +1719,8 @@ def main(argv: list[str] | None = None) -> int:
                             help="Local text encoder policy. Task-directory runs default to on-demand download")
     run_parser.add_argument("--encoder-no-time-limit", action="store_true",
                             help="Remove local encoder training and final prediction deadlines")
+    run_parser.add_argument("--exclude-text-encoder", action="append", choices=TEXT_ENCODER_IDS,
+                            default=[], help="Exclude an encoder from this run. Repeat to exclude more")
     run_parser.add_argument("--b-analysis", choices=("rules", "llm"), default="rules")
     run_parser.add_argument("--task-doc", action="append", help="Relative task document path. Repeat for additional documents")
     run_parser.add_argument(
@@ -1867,6 +1891,7 @@ def main(argv: list[str] | None = None) -> int:
             refit_on_validation=args.refit_on_validation,
             pretrained=args.pretrained or ("download" if automatic else "disabled"),
             encoder_no_time_limit=args.encoder_no_time_limit,
+            excluded_text_encoders=args.exclude_text_encoder,
             b_analysis=args.b_analysis,
             task_documents=args.task_doc,
             experimental_c=args.experimental_c,

@@ -127,7 +127,7 @@ def predict_bundle(
             pipeline = normalize_pipeline(representation, frozen_plan.get("pipeline", {}))
             if "text_encoder" in pipeline:
                 from executor_c.text_encoder import (
-                    LocalTextEncoder,
+                    create_text_encoder,
                     encoder_manifest,
                     prepare_weights,
                 )
@@ -135,10 +135,10 @@ def predict_bundle(
                 if "encoder.json" not in bundle["hashes"]:
                     raise ValueError("The frozen plan lacks an encoder resource manifest")
                 descriptor = read_json(resolve_data_path(path.parent, "encoder.json"))
-                if descriptor.get("resource") != encoder_manifest():
+                if descriptor.get("resource") != encoder_manifest(pipeline["text_encoder"]["name"]):
                     raise ValueError("The frozen encoder manifest does not match the installed implementation")
-                prepare_weights(pretrained)
-                encoder = LocalTextEncoder()
+                prepare_weights(pretrained, name=pipeline["text_encoder"]["name"])
+                encoder = create_text_encoder(pipeline["text_encoder"]["name"])
                 vectors, stats = encoder.transform(
                     X, modality["text_columns"], pipeline["text_encoder"]["params"]["field_mode"]
                 )
